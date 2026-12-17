@@ -1,0 +1,40 @@
+# GPU-Lin test plan
+
+Status: Draft · Last updated: 2026-12-16 · Covers: [REQUIREMENTS.md](REQUIREMENTS.md), [DESIGN.md](DESIGN.md)
+
+Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it verifies and an objective pass criterion.
+
+## Unit tests (CPU, run in CI)
+
+| ID | Component | Cases | Pass criterion |
+| --- | --- | --- | --- |
+| U1 | Register map model | Insert, find, erase on absent and present keys | Matches the specification in DESIGN 3.7 |
+| U2 | FIFO queue model | Enqueue, dequeue, dequeue on empty | Matches DESIGN 3.7 |
+| U3 | Checker | Hand-written histories: sequential, overlapping, textbook linearizable and non-linearizable cases, equal timestamps | Expected verdict on every case |
+| U4 | Partitioning | Multi-key histories with one bad key | FAIL attributed to the correct key |
+| U5 | History I/O | Round trip; bad magic; wrong `event_size`; truncated file | Identical events after round trip; clear errors otherwise |
+| U6 | Minimizer | Failing histories padded with irrelevant events | Output still fails and is 1-minimal |
+
+## System tests (GPU)
+
+| ID | Requirement | Procedure | Pass criterion |
+| --- | --- | --- | --- |
+| T1 | FR2, NFR1 | Generate 1,000 random histories (linearizable and mutated) and check each with GPU-Lin and Porcupine | 1,000 / 1,000 verdicts agree |
+| T2 | NFR1 | 100 runs of the correct toy table at default settings and at `--keys 8` | 0 FAIL verdicts |
+| T3 | FR2, FR3 | Planted bugs P1 to P3 (below), 100 runs each at `--keys 8` | Each detected in at least one run; detection rate reported; minimized timeline ≤ 10 operations |
+| T4 | FR1 | One run at 65,536 threads × 16 operations | Event count = 1,048,576; every event well-formed |
+| T5 | FR5 | Same seed twice | Identical per-thread operation sequences; a saved FAIL history re-checks as FAIL |
+| T6 | NFR3 | Toy table throughput with and without recording, 10 runs each | Overhead reported as a percentage with spread |
+| T7 | NFR2 | Check a 1,000,000-operation history on a laptop-class CPU | Under the NFR2 target |
+| T8 | FR4 | Count lines in each adapter | Reported per adapter |
+| T9 | Campaign | SlabHash, cuCollections and stdgpu: at least 100 runs each across key ranges 8, 64 and 1,024 | Histories, operations and verdicts reported; any FAIL minimized and saved |
+| T10 | Triage | Each library target with `--threads 1`, 10 runs | Any FAIL is a sequential bug, reported separately from concurrency bugs |
+| T11 | Hypotheses H1 to H4 (DESIGN 3.4) | Targeted workloads for each hypothesis, including a single-threaded scenario for H1 and H4 | Each hypothesis confirmed with a minimized history, or rejected with the run count |
+
+## Planted bugs
+
+| ID | Variant of the toy table | Expected violation |
+| --- | --- | --- |
+| P1 | Insert claims a slot with a plain store instead of `atomicCAS` | Two successful inserts of one key |
+| P2 | Key and value stored by separate writes | `find` returns a value that was never inserted for that key |
+| P3 | Erase clears a slot with a plain store instead of `atomicCAS` | Two successful erases of one insert |

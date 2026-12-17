@@ -1,0 +1,226 @@
+# GPU-Lin design
+
+Status: Draft · Last updated: YYYY-MM-DD · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
+
+## 1. Overview
+
+GPU-Lin has two halves joined by a history file. The **GPU side** (CUDA) runs a randomized workload against a target data structure and records one event per operation. The **CPU side** (portable C++17) checks the recorded history for linearizability, minimizes any failure and renders it as a timeline. Only the GPU side requires an NVIDIA GPU; the CPU side builds and runs on any platform, including macOS.
+
+```mermaid
+flowchart LR
+  subgraph GPU["GPU (CUDA)"]
+    W[Workload kernel] -->|calls| A[Adapter] -->|runs ops| T[Target structure]
+    W -->|start/end times| R[Recorder]
+  end
+  subgraph CPU["CPU (C++17)"]
+    H[History file] --> C[Checker] -->|FAIL| M[Minimizer] --> V[HTML timeline]
+    H -->|JSON| P[Porcupine reference]
+    P -. verdicts must agree .-> C
+  end
+  R -->|event buffer| H
+```
+
+## 2. Repository layout
+
+```
+gpu-lin/
+├── CMakeLists.txt             # GPULIN_ENABLE_CUDA=OFF builds the CPU side only
+├── include/gpulin/            # Public headers (host and device)
+│   ├── event.h                # Event record shared by both sides
+│   ├── history_io.h           # Binary and JSON history I/O
+│   ├── model.h                # Sequential specifications
+│   └── checker.h              # Checker and minimizer API
+├── src/
+│   ├── core/                  # CPU: checker, models, I/O, minimizer, visualizer
+│   ├── cli/                   # gpulin command-line tool
+│   └── cuda/                  # GPU: recorder, workload kernel, adapters
+│       └── adapters/
+├── tools/porcupine/           # Go reference checker harness
+├── tests/                     # GoogleTest unit tests (CPU) and GPU smoke tests
+├── docs/                      # REQUIREMENTS, DESIGN, TEST_PLAN, adr/
+└── spikes/                    # Throwaway experiments (timer characterization)
+```
+
+## 3. Components
+
+### 3.1 Event record (`include/gpulin/event.h`)
+
+One fixed-size, 48-byte, trivially copyable record per completed operation, identical on host and device.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `start_ns` | `uint64_t` | `%globaltimer` immediately before the operation is invoked |
+| `end_ns` | `uint64_t` | `%globaltimer` after the operation returns and a `__threadfence()` |
+| `key` | `uint64_t` | Map key; unused for queues |
+| `arg` | `uint64_t` | Input value (`insert`, `enqueue`) |
+| `ret_value` | `uint64_t` | Output value (`find`, `dequeue`) when `ret_ok` is set |
+| `thread_id` | `uint32_t` | Global thread index |
+| `op` | `uint8_t` | `OpType` |
+| `ret_ok` | `uint8_t` | Boolean result (inserted, found, erased, enqueued, dequeued) |
+| `reserved` | `uint16_t` | Zero |
+
+All operations complete before the kernel returns, so histories contain no pending operations. A kernel that hangs or faults produces no history and is reported as an error, not a verdict.
+
+### 3.2 Recorder (`src/cuda/recorder.cuh`)
+
+Each thread owns the slot range `[tid * ops_per_thread, (tid + 1) * ops_per_thread)` of a preallocated device buffer and writes its events there with plain stores. The recorder uses no atomics, so it adds no contention beyond the target's own. The timer is read with `asm volatile("mov.u64 %0, %%globaltimer;" ::: "memory")`. See [ADR 0002](adr/0002-per-thread-recording-slots.md) and [ADR 0003](adr/0003-globaltimer-history-clock.md).
+
+### 3.3 Workload kernel (`src/cuda/workload.cu`)
+
+A kernel templated on the adapter type. Thread `tid` seeds a SplitMix64 generator with `mix(seed, tid)` and draws, per operation, an op type from the configured mix, a key uniform in `[0, key_range)` and, if enabled, a `__nanosleep` delay in `[0, max_delay_ns]`.
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `threads` | 65,536 | Concurrency level |
+| `ops_per_thread` | 16 | History length = threads × ops_per_thread |
+| `key_range` | 64 | Small ranges raise contention per key |
+| `mix` | 40% insert / 40% find / 20% erase | Operation mix (maps) |
+| `max_delay_ns` | 0 | Random delay between operations to vary interleavings |
+| `seed` | 1 | Determines every thread's operation sequence |
+
+**Reproducibility.** The seed fixes each thread's sequence of operations and arguments. It does not fix the hardware interleaving, so two runs with the same seed can produce different histories. Every history whose verdict is FAIL is therefore saved, and its verdict is reproducible offline with `gpulin check`.
+
+### 3.4 Adapter interface (`src/cuda/adapters/`)
+
+An adapter is one header that wraps a target. A map adapter provides:
+
+```cpp
+struct ExampleMapAdapter {
+  static constexpr const char* kName = "example";
+  struct DeviceView;                                   // Trivially copyable handle
+  static ExampleMapAdapter Create(size_t capacity);    // Host
+  DeviceView View();                                   // Host
+  void Destroy();                                      // Host
+};
+struct ExampleMapAdapter::DeviceView {
+  __device__ bool Insert(uint32_t key, uint32_t value);   // true if inserted
+  __device__ bool Find(uint32_t key, uint32_t* value);    // true if found
+  __device__ bool Erase(uint32_t key);                    // true if erased
+};
+```
+
+Queue adapters provide `Enqueue(uint32_t) -> bool` and `Dequeue(uint32_t*) -> bool` instead. Each adapter documents the target's exact semantics; the checker's model must match them.
+
+**Execution model.** An adapter declares `static constexpr bool kWarpCooperative`. Per-thread adapters (`false`) are called by each thread independently. Warp-cooperative adapters (`true`) require all 32 lanes of a warp to enter every call. For those, the workload kernel runs in rounds: in each round every lane draws one operation, and the warp calls `Insert`, `Erase` and `Find` in that fixed order, each with a per-lane `active` flag. Each lane records `start_ns` immediately before the call that carries its own operation and `end_ns` immediately after it, so the recorded interval still contains the operation's execution.
+
+```cpp
+// Warp-cooperative variant (all 32 lanes call; `active` selects the lanes with work).
+__device__ bool Insert(bool active, uint32_t key, uint32_t value);
+__device__ bool Find(bool active, uint32_t key, uint32_t* value);
+__device__ bool Erase(bool active, uint32_t key);
+```
+
+**Target semantics.** Verified against each library's source at the pinned commit.
+
+| Target | Pinned commit | Device API used | `Insert` on existing key | `Erase` | Concurrent mixed ops | Execution | Reserved values |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Toy (correct, buggy) | n/a | Section 3.5 | No overwrite; returns false | Yes (tombstone); returns true if erased | Yes | Per-thread | Keys `0xFFFFFFFE`, `0xFFFFFFFF` |
+| [SlabHash](https://github.com/owensgroup/SlabHash) | `eec7135` (2020-04-06) | `GpuSlabHashContext<…, ConcurrentMap>`: `insertPairUnique`, `searchKey`, `deleteKey` | No overwrite; returns false ([insert.cuh](https://github.com/owensgroup/SlabHash/blob/eec7135a3e5d40ba7fb9a7e88f7bd6d49abc4dee/src/concurrent_map/warp/insert.cuh)). `insertPair` allows duplicate keys and is not used. | Yes; deletes the first instance; returns true if the removed pair held the key ([delete.cuh](https://github.com/owensgroup/SlabHash/blob/eec7135a3e5d40ba7fb9a7e88f7bd6d49abc4dee/src/concurrent_map/warp/delete.cuh)) | Yes; the library's own [concurrent kernel](https://github.com/owensgroup/SlabHash/blob/eec7135a3e5d40ba7fb9a7e88f7bd6d49abc4dee/src/concurrent_map/device/concurrent_kernel.cuh) mixes insert, delete and search in one kernel | Warp-cooperative (`__ballot_sync(0xFFFFFFFF, …)`); requires the SlabAlloc allocator, initialized per warp | Key and value `0xFFFFFFFF` (`EMPTY_KEY`, `SEARCH_NOT_FOUND`) |
+| [cuCollections](https://github.com/NVIDIA/cuCollections) `static_map` | `d3f8e61` (2026-12-11) | `static_map_ref` with `cuco::insert`, `cuco::find`, `cuco::erase`; `linear_probing<1, …>` | No overwrite; returns false ([static_map_ref.inl](https://github.com/NVIDIA/cuCollections/blob/d3f8e6129b2c56267ac6c419baf4bcd9395d7663/include/cuco/detail/static_map/static_map_ref.inl)); `insert_or_assign` overwrites and is not used | Yes; requires an erased-key sentinel distinct from the empty sentinel; returns true if erased | Yes: "Concurrent modify and lookup will be supported if both kinds of operators are specified during the ref construction" ([static_map.cuh](https://github.com/NVIDIA/cuCollections/blob/d3f8e6129b2c56267ac6c419baf4bcd9395d7663/include/cuco/static_map.cuh)) | Per-thread with probing CG size 1 (library default is 4) | Empty key, erased key and empty value sentinels, chosen by the adapter |
+| [stdgpu](https://github.com/stotko/stdgpu) `unordered_map` | `503c63a` (2026-09-12) | `insert`, `find`, `erase` (device) | No overwrite; `insert` returns `{end(), false}` when the key exists ([unordered_map.cuh](https://github.com/stotko/stdgpu/blob/503c63af2dcdfac4dfeb36c261a5dd37466a5f55/src/stdgpu/unordered_map.cuh)) | Yes; returns 1 if erased, 0 otherwise | Yes; per-bucket locks with `try_lock` and retry on `failed_collision` ([unordered_base_detail.cuh](https://github.com/stotko/stdgpu/blob/503c63af2dcdfac4dfeb36c261a5dd37466a5f55/src/stdgpu/impl/unordered_base_detail.cuh)). Not stated in the documentation. | Per-thread | None; `insert` also fails when the table or excess list is full, so capacity is sized above the insert count |
+
+**Hypotheses from source review.** The review found code paths that could violate the register model. They are recorded as hypotheses to test, not as confirmed bugs.
+
+| ID | Target | Observation | Possible violation | Sequential or concurrent |
+| --- | --- | --- | --- | --- |
+| H1 | SlabHash | `insertPairUnique` checks for an existing key only within the slab it is inspecting before claiming an empty slot there; `deleteKey` returns slots to empty | After a delete frees a slot in an earlier slab, a second insert of a live key succeeds (duplicate key) | Possibly sequential |
+| H2 | SlabHash | `deleteKey` locates the key with a plain load, then removes the slot with an unconditional `atomicExch` | If the slot changed in between, another key's pair is removed while the call returns false (lost key) | Concurrent |
+| H3 | SlabHash | `searchKey` reads the key and value words with separate 32-bit loads by different lanes | A concurrent delete and insert between the two loads returns a value never stored with that key (torn read) | Concurrent |
+| H4 | cuCollections | Insert probing stops at the first empty or erased slot in the probe window and claims it, without checking later windows for the key | After an erase earlier in a key's probe sequence, inserting a live key succeeds (duplicate key) | Possibly sequential |
+
+### 3.5 Toy tables (`src/cuda/adapters/toy_map.cuh`)
+
+Open addressing with linear probing over 64-bit slots that pack a 32-bit key and a 32-bit value, so a key and its value are published by one `atomicCAS`. Reserved keys: `0xFFFFFFFF` (empty) and `0xFFFFFFFE` (tombstone). Capacity is at least the number of inserts in a run; the table never resizes.
+
+- **Insert:** probe from `hash(key)` until an empty slot. Return false if a live slot holds `key`. Claim the empty slot with `atomicCAS(empty → packed)`; on failure, re-read the slot and continue probing.
+- **Find:** probe until an empty slot; return the value of a live slot holding `key`.
+- **Erase:** probe until an empty slot; `atomicCAS(packed → tombstone)` on the live slot holding `key`.
+- **Buggy variant:** Insert checks the slot and then claims it with a plain store instead of `atomicCAS`, so two threads can insert the same key.
+
+### 3.6 History file (`include/gpulin/history_io.h`)
+
+Little-endian binary file: a 128-byte header followed by `num_events` `Event` records.
+
+| Header field | Type | Notes |
+| --- | --- | --- |
+| `magic` | `char[8]` | `"GPULIN\0\1"` |
+| `version` | `uint32_t` | 1 |
+| `event_size` | `uint32_t` | 48; rejects mismatched builds |
+| `num_events` | `uint64_t` | |
+| `kind` | `uint32_t` | 0 = map, 1 = queue |
+| `seed`, `threads`, `ops_per_thread`, `key_range`, `max_delay_ns` | `uint64_t` | Run configuration |
+| `target` | `char[32]` | Adapter name |
+| `gpu` | `char[32]` | Device name |
+| reserved | | Zero padding to 128 bytes |
+
+`gpulin export --json` writes the Porcupine format: one object per event with `ClientId`, `Input`, `Call`, `Output` and `Return`.
+
+### 3.7 Sequential models (`include/gpulin/model.h`)
+
+- **Register map (per key):** state = absent or a value. `insert` succeeds only when absent; `find` returns the value if present; `erase` succeeds only when present.
+- **FIFO queue:** state = sequence of values. `dequeue` on an empty queue returns `ret_ok = false`.
+
+### 3.8 Checker (`src/core/checker.cc`)
+
+The Wing-Gong algorithm with Lowe's memoization:
+
+1. **Partition.** Map histories are split by key ([ADR 0004](adr/0004-per-key-partitioning.md)); each partition is checked independently and in parallel on CPU threads. Queue histories are checked whole.
+2. **Order.** Operation X precedes Y iff `X.end_ns < Y.start_ns` (strict). Equal timestamps are treated as concurrent.
+3. **Search.** Maintain a doubly linked list of call and return entries sorted by time. Repeatedly take the earliest call entry whose operation is minimal, apply it to the model, and continue if the model's result matches the recorded result; otherwise try the next candidate, backtracking on dead ends.
+4. **Memoize.** Cache each visited `(bitset of linearized ops, model state)` pair and prune revisits.
+5. **Result.** PASS, or FAIL with the failing partition and the longest linearizable prefix found.
+
+### 3.9 Minimizer (`src/core/minimize.cc`)
+
+Delta debugging (ddmin) over the events of a failing partition: remove subsets while the result is still FAIL, until no single event can be removed. Output is a 1-minimal failing history.
+
+### 3.10 Visualizer (`src/core/visualize.cc`)
+
+Writes one self-contained HTML file with inline SVG and no external dependencies: one row per thread, one bar per operation from `start_ns` to `end_ns`, labelled with the call and result. Events in the minimized failure are highlighted.
+
+### 3.11 Command-line interface (`src/cli/main.cc`)
+
+```
+gpulin run    --target toy|toy-buggy|slabhash|cuco|stdgpu|queue
+              [--threads N] [--ops N] [--keys N] [--mix I/F/E] [--delay NS] [--seed N]
+              [--runs N] [--out DIR]
+gpulin check  HISTORY.bin [--jobs N]
+gpulin export HISTORY.bin --json OUT.json
+gpulin view   HISTORY.bin --html OUT.html
+```
+
+Exit status: 0 = all PASS, 2 = at least one FAIL, 1 = error. `run` and `view` with a GPU target require a CUDA build.
+
+## 4. Build
+
+CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler is found) adds `src/cuda/` and the GPU commands. With it OFF, the core library, CLI (`check`, `export`, `view`) and unit tests build with any C++17 compiler. CUDA architectures default to `75;80;86;89;90`.
+
+## 5. Decision records
+
+| ADR | Decision |
+| --- | --- |
+| [0001](adr/0001-cpu-checker-first.md) | The checker runs on the CPU |
+| [0002](adr/0002-per-thread-recording-slots.md) | Events are recorded into per-thread slots without atomics |
+| [0003](adr/0003-globaltimer-history-clock.md) | `%globaltimer` is the history clock, with strict ordering |
+| [0004](adr/0004-per-key-partitioning.md) | Map histories are checked per key |
+
+## 6. Traceability
+
+| Requirement | Design element |
+| --- | --- |
+| FR1 | 3.1, 3.2, 3.3 |
+| FR2 | 3.7, 3.8 |
+| FR3 | 3.9, 3.10 |
+| FR4 | 3.4 |
+| FR5 | 3.3, 3.11 |
+| NFR1 | 3.8 step 2, ADR 0003 |
+| NFR2 | 3.8 steps 1 and 4, ADR 0004 |
+| NFR3 | 3.2, TEST_PLAN T6 |
+| NFR4 | 4 |
+
+## 7. Change log
+
+| Date | Change |
+| --- | --- |
+| YYYY-MM-DD | Initial design |
+| 2026-12-16 | 3.4: target semantics verified against source; warp-cooperative execution model added for SlabHash; hypotheses H1 to H4 recorded |
