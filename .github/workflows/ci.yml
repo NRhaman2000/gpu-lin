@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Pinned: ubuntu-latest moved to 26.04 (GCC 15) in September 2026.
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,10 +25,12 @@ jobs:
 
   format:
     name: clang-format
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # The formatter is pinned because its output differs between major
+      # versions; 18.1.3 matches the version used for local development.
       - name: Check formatting
         run: |
           find include src tests -name '*.h' -o -name '*.cc' -o -name '*.cu' -o -name '*.cuh' \
-            | xargs clang-format --dry-run --Werror
+            | xargs pipx run clang-format==18.1.3 --dry-run --Werror
