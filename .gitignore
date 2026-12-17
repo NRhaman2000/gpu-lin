@@ -1,0 +1,9 @@
+build/
+.cache/
+*.bin
+*.html
+.DS_Store
+
+# Private study notes (never pushed)
+START_HERE.md
+CONCEPTS.md

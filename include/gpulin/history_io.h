@@ -27,8 +27,8 @@ struct RunConfig {
   uint64_t key_range = 64;
   uint64_t max_delay_ns = 0;
   ObjectKind kind = ObjectKind::kMap;
-  std::string target;  ///< Adapter name, at most 31 bytes.
-  std::string gpu;     ///< Device name, at most 31 bytes.
+  std::string target;  ///< Adapter name, at most 27 bytes.
+  std::string gpu;     ///< Device name, at most 27 bytes.
 };
 
 /// A recorded history.

@@ -1,6 +1,6 @@
 # GPU-Lin design
 
-Status: Draft · Last updated: 2026-12-12 · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
+Status: Draft · Last updated: YYYY-MM-DD · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
 
 ## 1. Overview
 
@@ -141,17 +141,17 @@ Open addressing with linear probing over 64-bit slots that pack a 32-bit key and
 
 Little-endian binary file: a 128-byte header followed by `num_events` `Event` records.
 
-| Header field | Type | Notes |
-| --- | --- | --- |
-| `magic` | `char[8]` | `"GPULIN\0\1"` |
-| `version` | `uint32_t` | 1 |
-| `event_size` | `uint32_t` | 48; rejects mismatched builds |
-| `num_events` | `uint64_t` | |
-| `kind` | `uint32_t` | 0 = map, 1 = queue |
-| `seed`, `threads`, `ops_per_thread`, `key_range`, `max_delay_ns` | `uint64_t` | Run configuration |
-| `target` | `char[32]` | Adapter name |
-| `gpu` | `char[32]` | Device name |
-| reserved | | Zero padding to 128 bytes |
+| Offset | Field | Type | Notes |
+| --- | --- | --- | --- |
+| 0 | `magic` | `char[8]` | `"GPULIN\0\1"` |
+| 8 | `version` | `uint32_t` | 1 |
+| 12 | `event_size` | `uint32_t` | 48; rejects mismatched builds |
+| 16 | `num_events` | `uint64_t` | |
+| 24 | `kind` | `uint32_t` | 0 = map, 1 = queue |
+| 28 | reserved | `uint32_t` | Zero |
+| 32 | `seed`, `threads`, `ops_per_thread`, `key_range`, `max_delay_ns` | `uint64_t` × 5 | Run configuration |
+| 72 | `target` | `char[28]` | Adapter name, NUL-padded |
+| 100 | `gpu` | `char[28]` | Device name, NUL-padded |
 
 `gpulin export --json` writes the Porcupine format: one object per event with `ClientId`, `Input`, `Call`, `Output` and `Return`.
 
@@ -222,5 +222,6 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 
 | Date | Change |
 | --- | --- |
-| 2026-12-11 | Initial design |
+| YYYY-MM-DD | Initial design |
 | 2026-12-16 | 3.4: target semantics verified against source; warp-cooperative execution model added for SlabHash; hypotheses H1 to H4 recorded |
+| 2026-12-16 | 3.6: header offsets specified; `target` and `gpu` reduced to 28 bytes each so the header totals 128 bytes (found during implementation) |
