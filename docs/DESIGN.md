@@ -1,6 +1,6 @@
 # GPU-Lin design
 
-Status: Draft · Last updated: YYYY-MM-DD · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
+Status: Draft · Last updated: 2026-12-12 · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
 
 ## 1. Overview
 
@@ -222,5 +222,5 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 
 | Date | Change |
 | --- | --- |
-| YYYY-MM-DD | Initial design |
+| 2026-12-11 | Initial design |
 | 2026-12-16 | 3.4: target semantics verified against source; warp-cooperative execution model added for SlabHash; hypotheses H1 to H4 recorded |
