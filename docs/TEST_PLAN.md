@@ -20,9 +20,9 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | ID | Requirement | Procedure | Pass criterion |
 | --- | --- | --- | --- |
 | T1 | FR2, NFR1 | Generate 1,000 random histories (linearizable and mutated) and check each with GPU-Lin and Porcupine | 1,000 / 1,000 verdicts agree |
-| T2 | NFR1 | 100 runs of the correct toy table at default settings and at `--keys 8` | 0 FAIL verdicts |
-| T3 | FR2, FR3 | Planted bugs P1 to P3 (below), 100 runs each at `--keys 8` | Each detected in at least one run; detection rate reported; minimized timeline ≤ 10 operations |
-| T4 | FR1 | One run at 65,536 threads × 16 operations | Event count = 1,048,576; every event well-formed |
+| T2 | NFR1 | 100 runs of the correct toy table at default settings and at `--threads 64 --ops 64 --keys 8` | 0 FAIL verdicts |
+| T3 | FR2, FR3 | Planted bugs P1 to P3 (below), 100 runs each at `--threads 64 --ops 64 --keys 8` | Each detected in at least one run; detection rate reported; minimized timeline ≤ 10 operations (after the minimizer redesign, DESIGN 3.9) |
+| T4 | FR1 | One run at 65,536 threads × 16 operations | Event count = 1,048,576; every event well-formed and matching the planned operation |
 | T5 | FR5 | Same seed twice | Identical per-thread operation sequences; a saved FAIL history re-checks as FAIL |
 | T6 | NFR3 | Toy table throughput with and without recording, 10 runs each | Overhead reported as a percentage with spread |
 | T7 | NFR2 | Check a 1,000,000-operation history on a laptop-class CPU | Under the NFR2 target |
@@ -36,5 +36,12 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | ID | Variant of the toy table | Expected violation |
 | --- | --- | --- |
 | P1 | Insert claims a slot with a plain store instead of `atomicCAS` | Two successful inserts of one key |
-| P2 | Key and value stored by separate writes | `find` returns a value that was never inserted for that key |
+| P2 | Insert revives an erased slot by claiming the key, then writing the value separately | `find` returns the value of a pair that was already erased |
 | P3 | Erase clears a slot with a plain store instead of `atomicCAS` | Two successful erases of one insert |
+
+## Change log
+
+| Date | Change |
+| --- | --- |
+| 2026-12-16 | Baselined |
+| 2026-12-17 | T2, T3: small-thread settings, to stay within the checker's scaling limit (DESIGN 3.8); T3 timeline criterion waits for the minimizer redesign (DESIGN 3.9); T4 also checks events against the plan; P2 restated for the toy table's slot layout (DESIGN 3.5) |

@@ -15,6 +15,7 @@ add_executable(gpulin_tests
   model_test.cc
   checker_test.cc
   history_io_test.cc
+  workload_plan_test.cc
 )
 target_link_libraries(gpulin_tests PRIVATE gpulin::core GTest::gtest_main)
 target_compile_options(gpulin_tests PRIVATE

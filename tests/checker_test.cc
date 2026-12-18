@@ -119,6 +119,19 @@ TEST(CheckerTest, SearchBudgetProducesTimeout) {
   EXPECT_EQ(Check(h, options).verdict, Verdict::kTimeout);
 }
 
+TEST(CheckerTest, MemoryBudgetProducesTimeout) {
+  std::vector<Event> events;
+  for (uint64_t i = 0; i < 40; ++i) {
+    events.push_back(Insert(i, 1000 + i, 1, i, i == 0));
+  }
+  events.push_back(Find(2000, 2001, 1, true, 999));  // Unsatisfiable.
+  History h = MakeHistory(ObjectKind::kMap, events);
+  CheckOptions options;
+  options.jobs = 1;
+  options.max_memory_bytes = 4096;  // Room for about 30 cache entries.
+  EXPECT_EQ(Check(h, options).verdict, Verdict::kTimeout);
+}
+
 // --- U4: partitioning --------------------------------------------------------
 
 TEST(CheckerTest, FailureIsAttributedToItsKey) {

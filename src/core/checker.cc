@@ -89,7 +89,7 @@ struct CacheKeyHash {
 /// Decides whether `events` is linearizable with respect to `Model`.
 template <typename Model>
 Verdict Search(const std::vector<Event>& events, uint64_t max_states,
-               uint64_t* states_explored) {
+               uint64_t max_cache_entries, uint64_t* states_explored) {
   const size_t n = events.size();
   *states_explored = 0;
   if (n == 0) return Verdict::kPass;
@@ -134,6 +134,7 @@ Verdict Search(const std::vector<Event>& events, uint64_t max_states,
       if (next_state.Apply(events[entry->op])) {
         linearized.Set(entry->op);
         if (cache.insert(CacheKey<Model>{linearized, next_state}).second) {
+          if (cache.size() > max_cache_entries) return Verdict::kTimeout;
           stack.emplace_back(entry, state);
           state = std::move(next_state);
           Lift(entry);
@@ -158,11 +159,19 @@ Verdict Search(const std::vector<Event>& events, uint64_t max_states,
   return Verdict::kPass;
 }
 
+/// Approximate heap bytes per cache entry beyond the bitset: model state,
+/// hash-node and vector overheads.
+constexpr uint64_t kCacheEntryOverhead = 128;
+
 Verdict SearchFor(ObjectKind kind, const std::vector<Event>& events,
-                  uint64_t max_states, uint64_t* states) {
+                  uint64_t max_states, uint64_t memory_bytes,
+                  uint64_t* states) {
+  const uint64_t entry_bytes =
+      (events.size() + 63) / 64 * sizeof(uint64_t) + kCacheEntryOverhead;
+  const uint64_t max_entries = memory_bytes / entry_bytes;
   return kind == ObjectKind::kQueue
-             ? Search<QueueModel>(events, max_states, states)
-             : Search<RegisterModel>(events, max_states, states);
+             ? Search<QueueModel>(events, max_states, max_entries, states)
+             : Search<RegisterModel>(events, max_states, max_entries, states);
 }
 
 /// Splits a history into independently checkable partitions (ADR 0004).
@@ -196,12 +205,15 @@ CheckResult Check(const History& history, const CheckOptions& options) {
                       : std::max(1u, std::thread::hardware_concurrency());
   jobs = static_cast<unsigned>(std::min<size_t>(jobs, parts.size()));
 
+  // Each worker runs one search at a time, so the budget is split evenly.
+  const uint64_t memory_per_job = options.max_memory_bytes / std::max(1u, jobs);
+
   std::atomic<size_t> next{0};
   auto worker = [&]() {
     for (size_t i = next++; i < parts.size(); i = next++) {
       parts[i].verdict =
           SearchFor(history.config.kind, parts[i].events, options.max_states,
-                    &parts[i].states_explored);
+                    memory_per_job, &parts[i].states_explored);
     }
   };
   std::vector<std::thread> pool;

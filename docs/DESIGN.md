@@ -73,7 +73,7 @@ A kernel templated on the adapter type. Thread `tid` seeds a SplitMix64 generato
 | --- | --- | --- |
 | `threads` | 65,536 | Concurrency level |
 | `ops_per_thread` | 16 | History length = threads × ops_per_thread |
-| `key_range` | 64 | Small ranges raise contention per key |
+| `key_range` | 8,192 | Small ranges raise contention per key; keep `threads / key_range` at 8 or below (3.8) |
 | `mix` | 40% insert / 40% find / 20% erase | Operation mix (maps) |
 | `max_delay_ns` | 0 | Random delay between operations to vary interleavings |
 | `seed` | 1 | Determines every thread's operation sequence |
@@ -130,12 +130,23 @@ __device__ bool Erase(bool active, uint32_t key);
 
 ### 3.5 Toy tables (`src/cuda/adapters/toy_map.cuh`)
 
-Open addressing with linear probing over 64-bit slots that pack a 32-bit key and a 32-bit value, so a key and its value are published by one `atomicCAS`. Reserved keys: `0xFFFFFFFF` (empty) and `0xFFFFFFFE` (tombstone). Capacity is at least the number of inserts in a run; the table never resizes.
+Open addressing with linear probing over 64-bit slots. The high 32 bits hold the key word and the low 32 bits the value, so a key and its value change together in one `atomicCAS`. The key word is the key, `0xFFFFFFFF` (empty), or the key with bit 31 set (erased). Keys must be below 2^31.
 
-- **Insert:** probe from `hash(key)` until an empty slot. Return false if a live slot holds `key`. Claim the empty slot with `atomicCAS(empty → packed)`; on failure, re-read the slot and continue probing.
-- **Find:** probe until an empty slot; return the value of a live slot holding `key`.
-- **Erase:** probe until an empty slot; `atomicCAS(packed → tombstone)` on the live slot holding `key`.
-- **Buggy variant:** Insert checks the slot and then claims it with a plain store instead of `atomicCAS`, so two threads can insert the same key.
+An erased slot keeps its key and is revived by the next insert of that key, so a key occupies at most one slot for the table's lifetime. Probe sequences stay short however often a key is inserted and erased, and the capacity only needs to exceed the key range (the runner uses four slots per key).
+
+- **Insert:** probe from `hash(key)`. Return false at a live slot holding `key`. At an empty slot or the erased slot of `key`, `atomicCAS(seen → packed)`; on failure, re-read the same slot.
+- **Find:** probe until an empty slot or a slot holding `key`; return its value if live.
+- **Erase:** probe likewise; `atomicCAS(live → erased)` on the live slot of `key`, keeping the value.
+
+A key is never claimed in two slots: an insert claims an empty slot only after passing every earlier slot of the probe sequence, and slots never become empty again.
+
+Planted variants (TEST_PLAN P1 to P3) each replace one atomic step:
+
+| Target | Change |
+| --- | --- |
+| `toy-p1` | Insert claims an empty or erased slot with a plain store |
+| `toy-p2` | Insert revives an erased slot by CAS on the key word alone, then writes the value with a separate store |
+| `toy-p3` | Erase marks the slot erased with a plain store |
 
 ### 3.6 History file (`include/gpulin/history_io.h`)
 
@@ -169,10 +180,15 @@ The Wing-Gong algorithm with Lowe's memoization:
 3. **Search.** Maintain a doubly linked list of call and return entries sorted by time. Repeatedly take the earliest call entry whose operation is minimal, apply it to the model, and continue if the model's result matches the recorded result; otherwise try the next candidate, backtracking on dead ends.
 4. **Memoize.** Cache each visited `(bitset of linearized ops, model state)` pair and prune revisits.
 5. **Result.** PASS, or FAIL with the failing partition and the longest linearizable prefix found.
+6. **Budget.** The search stops with TIMEOUT when it exceeds `max_states` or when its cache exceeds its share of `max_memory_bytes` (default 2 GiB over all workers).
+
+**Scaling limit (measured 2026-12-17).** Search cost grows with the number of operations on one key that overlap in time. On synthetic histories where every thread is active for the whole run, partitions with about 8 overlapping operations per key checked 1,048,576 events in 1.9 s on 4 cores; at about 16 per key the search hit the budget. Workloads therefore keep `threads / key_range` at 8 or below until a checker specialised for maps with unique insert values replaces the general search for map targets.
 
 ### 3.9 Minimizer (`src/core/minimize.cc`)
 
 Delta debugging (ddmin) over the events of a failing partition: remove subsets while the result is still FAIL, until no single event can be removed. Output is a 1-minimal failing history.
+
+**Open issue (found 2026-12-17).** Removing a successful insert or erase changes the state seen by the operations after it, so a smaller history can fail when the original failure lies elsewhere. On planted-bug histories ddmin returned one successful erase, which fails only because its insert was removed. Removing operations that do not change state (finds, failed inserts and erases) is sound. The minimizer will be redesigned before it is used for FR3; until then `gpulin_run` reports the failing key and saves the full history.
 
 ### 3.10 Visualizer (`src/core/visualize.cc`)
 
@@ -180,8 +196,10 @@ Writes one self-contained HTML file with inline SVG and no external dependencies
 
 ### 3.11 Command-line interface (`src/cli/main.cc`)
 
+Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed`, for the toy targets `toy`, `toy-p1`, `toy-p2` and `toy-p3`.
+
 ```
-gpulin run    --target toy|toy-buggy|slabhash|cuco|stdgpu|queue
+gpulin run    --target toy|toy-p1|toy-p2|toy-p3|slabhash|cuco|stdgpu|queue
               [--threads N] [--ops N] [--keys N] [--mix I/F/E] [--delay NS] [--seed N]
               [--runs N] [--out DIR]
 gpulin check  HISTORY.bin [--jobs N]
@@ -225,3 +243,7 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | YYYY-MM-DD | Initial design |
 | 2026-12-16 | 3.4: target semantics verified against source; warp-cooperative execution model added for SlabHash; hypotheses H1 to H4 recorded |
 | 2026-12-16 | 3.6: header offsets specified; `target` and `gpu` reduced to 28 bytes each so the header totals 128 bytes (found during implementation) |
+| 2026-12-17 | 3.5: erased slots keep their key, so tombstones no longer grow probe sequences; planted variants specified; reserved key `0xFFFFFFFE` replaced by bit 31 |
+| 2026-12-17 | 3.8: memory budget added; measured scaling limit recorded; 3.3: default `key_range` raised from 64 to 8,192 to stay within it |
+| 2026-12-17 | 3.9: deletion-based ddmin found unsound for state-changing operations; minimizer marked for redesign |
+| 2026-12-17 | 3.11: target names `toy-p1` to `toy-p3` replace `toy-buggy`; interim `gpulin_run` driver documented |

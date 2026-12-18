@@ -35,6 +35,13 @@ target_compile_options(gpulin_core PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
 
 if(GPULIN_ENABLE_CUDA AND EXISTS ${PROJECT_SOURCE_DIR}/src/cuda/CMakeLists.txt)
+  # Default to Turing through Hopper (DESIGN.md section 4). Override with
+  # -DCMAKE_CUDA_ARCHITECTURES=75 to build for the Colab T4 only.
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 75 80 86 89 90)
+  endif()
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
   enable_language(CUDA)
   add_subdirectory(src/cuda)
 endif()
