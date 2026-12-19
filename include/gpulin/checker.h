@@ -21,11 +21,19 @@ enum class Verdict {
   kTimeout,  ///< Search exceeded its state or memory budget.
 };
 
+/// Search used for map partitions. Queue histories always use the generic
+/// search.
+enum class Algorithm {
+  kMap,      ///< Search specialized for the map register model (ADR 0005).
+  kGeneric,  ///< Wing-Gong-Lowe search, for any model.
+};
+
 struct CheckOptions {
   unsigned jobs = 0;  ///< Worker threads; 0 = hardware concurrency.
   uint64_t max_states = 1u << 26;  ///< Per-partition search budget.
   /// Memory budget for the search caches of all workers together.
   uint64_t max_memory_bytes = uint64_t{2} << 30;
+  Algorithm algorithm = Algorithm::kMap;
 };
 
 /// Outcome for one checked partition.

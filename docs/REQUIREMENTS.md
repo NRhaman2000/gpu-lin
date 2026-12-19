@@ -1,10 +1,6 @@
-Here’s the complete file. Replace everything in docs/REQUIREMENTS.md with it. It’s also attached as REQUIREMENTS.md if you’d rather download it.
-
-It includes the three changes from Step 1: the Baselined status and date, the fixed FR5 row, and the change log. I also made one small fix to the test-targets table. It called the correct toy table “lock per bucket”, but the design uses lock-free open addressing, so I updated that row and logged the change.
-
 # GPU-Lin requirements
 
-Status: Baselined · Last updated: 2026-12-10
+Status: Baselined · Last updated: 2026-12-16
 
 ## 1. Purpose
 
@@ -77,6 +73,6 @@ GPU-Lin tests concurrent data structures that run on NVIDIA GPUs (hash maps and 
 
 | Date | Change |
 | --- | --- |
-| 2026-12-10 | Baselined |
-| 2026-12-10 | FR5: reproducibility covers operation sequences and saved failing histories; GPU interleavings are not reproducible (found during design) |
-| 2026-12-10 | Test targets: correct toy table described as lock-free open addressing, matching DESIGN.md 3.5 |
+| 2026-12-16 | Baselined |
+| 2026-12-16 | FR5: reproducibility covers operation sequences and saved failing histories; GPU interleavings are not reproducible (found during design) |
+| 2026-12-16 | Test targets: correct toy table described as lock-free open addressing, matching DESIGN.md 3.5 |

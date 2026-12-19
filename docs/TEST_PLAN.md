@@ -14,6 +14,7 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | U4 | Partitioning | Multi-key histories with one bad key | FAIL attributed to the correct key |
 | U5 | History I/O | Round trip; bad magic; wrong `event_size`; truncated file | Identical events after round trip; clear errors otherwise |
 | U6 | Minimizer | Failing histories padded with irrelevant events | Output still fails and is 1-minimal |
+| U7 | Map search (ADR 0005) | 20,000 random single-key histories with heavy overlap, two thirds with one corrupted result; repeated and unique insert values | Same verdict as the general search on every history |
 
 ## System tests (GPU)
 
@@ -45,3 +46,4 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | --- | --- |
 | 2026-12-16 | Baselined |
 | 2026-12-17 | T2, T3: small-thread settings, to stay within the checker's scaling limit (DESIGN 3.8); T3 timeline criterion waits for the minimizer redesign (DESIGN 3.9); T4 also checks events against the plan; P2 restated for the toy table's slot layout (DESIGN 3.5) |
+| 2026-12-19 | U7 added for the specialized map search |

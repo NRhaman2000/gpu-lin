@@ -73,7 +73,7 @@ A kernel templated on the adapter type. Thread `tid` seeds a SplitMix64 generato
 | --- | --- | --- |
 | `threads` | 65,536 | Concurrency level |
 | `ops_per_thread` | 16 | History length = threads × ops_per_thread |
-| `key_range` | 8,192 | Small ranges raise contention per key; keep `threads / key_range` at 8 or below (3.8) |
+| `key_range` | 8,192 | Small ranges raise contention per key; see the scaling table in 3.8 |
 | `mix` | 40% insert / 40% find / 20% erase | Operation mix (maps) |
 | `max_delay_ns` | 0 | Random delay between operations to vary interleavings |
 | `seed` | 1 | Determines every thread's operation sequence |
@@ -182,7 +182,18 @@ The Wing-Gong algorithm with Lowe's memoization:
 5. **Result.** PASS, or FAIL with the failing partition and the longest linearizable prefix found.
 6. **Budget.** The search stops with TIMEOUT when it exceeds `max_states` or when its cache exceeds its share of `max_memory_bytes` (default 2 GiB over all workers).
 
-**Scaling limit (measured 2026-12-17).** Search cost grows with the number of operations on one key that overlap in time. On synthetic histories where every thread is active for the whole run, partitions with about 8 overlapping operations per key checked 1,048,576 events in 1.9 s on 4 cores; at about 16 per key the search hit the budget. Workloads therefore keep `threads / key_range` at 8 or below until a checker specialised for maps with unique insert values replaces the general search for map targets.
+**Map partitions** use the specialized search of [ADR 0005](adr/0005-specialized-map-search.md) (`Algorithm::kMap`, the default). The steps above describe the general search (`Algorithm::kGeneric`), which queues always use.
+
+**Scaling (measured 2026-12-17 and 2026-12-19, synthetic histories of 1,048,576 operations, 4 cores).** Cost grows with the number of operations on one key that overlap in time.
+
+| Overlapping operations per key | General search | Map search |
+| --- | --- | --- |
+| about 8 | 1.9 s | 0.3 s |
+| about 16 | Budget reached | Not measured separately |
+| about 64 | Budget reached | 2.4 s |
+| about 1,000 | Budget reached | Budget reached |
+
+On a T4, real overlap is higher than in the synthetic histories: the general search reached its budget at 65,536 threads and 8,192 keys (TEST_REPORT).
 
 ### 3.9 Minimizer (`src/core/minimize.cc`)
 
@@ -221,6 +232,7 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | [0002](adr/0002-per-thread-recording-slots.md) | Events are recorded into per-thread slots without atomics |
 | [0003](adr/0003-globaltimer-history-clock.md) | `%globaltimer` is the history clock, with strict ordering |
 | [0004](adr/0004-per-key-partitioning.md) | Map histories are checked per key |
+| [0005](adr/0005-specialized-map-search.md) | Map partitions use a search specialized for the register model |
 
 ## 6. Traceability
 
@@ -247,3 +259,4 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | 2026-12-17 | 3.8: memory budget added; measured scaling limit recorded; 3.3: default `key_range` raised from 64 to 8,192 to stay within it |
 | 2026-12-17 | 3.9: deletion-based ddmin found unsound for state-changing operations; minimizer marked for redesign |
 | 2026-12-17 | 3.11: target names `toy-p1` to `toy-p3` replace `toy-buggy`; interim `gpulin_run` driver documented |
+| 2026-12-19 | 3.8: map partitions use the specialized search of ADR 0005; scaling table updated |

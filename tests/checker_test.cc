@@ -7,7 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -115,6 +117,7 @@ TEST(CheckerTest, SearchBudgetProducesTimeout) {
   events.push_back(Find(2000, 2001, 1, true, 999));  // Unsatisfiable.
   History h = MakeHistory(ObjectKind::kMap, events);
   CheckOptions options;
+  options.algorithm = Algorithm::kGeneric;
   options.max_states = 10;
   EXPECT_EQ(Check(h, options).verdict, Verdict::kTimeout);
 }
@@ -127,6 +130,7 @@ TEST(CheckerTest, MemoryBudgetProducesTimeout) {
   events.push_back(Find(2000, 2001, 1, true, 999));  // Unsatisfiable.
   History h = MakeHistory(ObjectKind::kMap, events);
   CheckOptions options;
+  options.algorithm = Algorithm::kGeneric;
   options.jobs = 1;
   options.max_memory_bytes = 4096;  // Room for about 30 cache entries.
   EXPECT_EQ(Check(h, options).verdict, Verdict::kTimeout);
@@ -212,6 +216,121 @@ TEST(CheckerPropertyTest, LargeHistoryWithinBudget) {
   const CheckResult result = Check(MakeHistory(ObjectKind::kMap, events));
   EXPECT_EQ(result.verdict, Verdict::kPass);
   EXPECT_LT(result.seconds, 60.0);
+}
+
+// --- U7: map search agrees with the generic search (ADR 0005) ----------------
+
+/// Builds a single-key history from random intervals and linearization
+/// points, then optionally corrupts one result. With `unique_values` false,
+/// insert values repeat, which exercises the unobserved-insert rule.
+std::vector<Event> RandomOverlappingHistory(std::mt19937_64& rng, size_t n,
+                                            bool unique_values, bool corrupt) {
+  std::uniform_int_distribution<uint64_t> start(0, 40);
+  std::uniform_int_distribution<uint64_t> width(0, 30);
+  std::uniform_int_distribution<int> op_dist(0, 2);
+  std::uniform_int_distribution<uint64_t> small_value(1, 3);
+  std::vector<Event> events(n);
+  std::vector<std::pair<uint64_t, size_t>> points;
+  for (size_t i = 0; i < n; ++i) {
+    Event& e = events[i];
+    e.op = static_cast<OpType>(op_dist(rng));
+    e.thread_id = static_cast<uint32_t>(i);
+    e.key = 1;
+    e.start_ns = start(rng);
+    e.end_ns = e.start_ns + width(rng);
+    if (e.op == OpType::kInsert)
+      e.arg = unique_values ? i + 1 : small_value(rng);
+    std::uniform_int_distribution<uint64_t> lp(e.start_ns, e.end_ns);
+    points.emplace_back(lp(rng), i);
+  }
+  std::sort(points.begin(), points.end());
+  std::optional<uint64_t> value;
+  for (const auto& [unused, i] : points) {
+    Event& e = events[i];
+    e.ret_ok = 0;
+    e.ret_value = 0;
+    if (e.op == OpType::kInsert && !value) {
+      e.ret_ok = 1;
+      value = e.arg;
+    } else if (e.op == OpType::kFind && value) {
+      e.ret_ok = 1;
+      e.ret_value = *value;
+    } else if (e.op == OpType::kErase && value) {
+      e.ret_ok = 1;
+      value.reset();
+    }
+  }
+  if (corrupt && n > 0) {
+    Event& e = events[std::uniform_int_distribution<size_t>(0, n - 1)(rng)];
+    if (e.op == OpType::kFind && e.ret_ok == 1 && rng() % 2 == 0) {
+      e.ret_value = small_value(rng);
+    } else {
+      e.ret_ok ^= 1;
+      if (e.op == OpType::kFind && e.ret_ok == 1)
+        e.ret_value = small_value(rng);
+    }
+  }
+  return events;
+}
+
+Verdict CheckWith(const std::vector<Event>& events, Algorithm algorithm) {
+  CheckOptions options;
+  options.jobs = 1;
+  options.algorithm = algorithm;
+  return Check(MakeHistory(ObjectKind::kMap, events), options).verdict;
+}
+
+TEST(MapSearchTest, AgreesWithGenericSearchOnRandomHistories) {
+  std::mt19937_64 rng(2026);
+  int fails = 0;
+  for (int trial = 0; trial < 20000; ++trial) {
+    const size_t n = 1 + rng() % 14;
+    const auto events =
+        RandomOverlappingHistory(rng, n, trial % 2 == 0, trial % 3 != 0);
+    const Verdict generic = CheckWith(events, Algorithm::kGeneric);
+    ASSERT_EQ(CheckWith(events, Algorithm::kMap), generic) << "trial " << trial;
+    if (generic == Verdict::kFail) ++fails;
+  }
+  // Both outcomes must be well represented for the comparison to mean much.
+  EXPECT_GT(fails, 4000);
+  EXPECT_LT(fails, 16000);
+}
+
+TEST(MapSearchTest, HandlesHeavyOverlap) {
+  // 2,000 operations on one key, all overlapping: hopeless for the generic
+  // search, routine for the map search.
+  std::mt19937_64 rng(5);
+  std::vector<Event> events;
+  std::optional<uint64_t> value;
+  for (uint64_t i = 0; i < 2000; ++i) {
+    // Linearization point i * 10; every interval covers [0, 20000].
+    Event e = testing::Op(static_cast<OpType>(rng() % 3), 0, 20000, 1, i + 1,
+                          false, 0, static_cast<uint32_t>(i));
+    if (e.op == OpType::kInsert && !value) {
+      e.ret_ok = 1;
+      value = e.arg;
+    } else if (e.op == OpType::kFind && value) {
+      e.ret_ok = 1;
+      e.ret_value = *value;
+    } else if (e.op == OpType::kErase && value) {
+      e.ret_ok = 1;
+      value.reset();
+    }
+    events.push_back(e);
+  }
+  EXPECT_EQ(CheckWith(events, Algorithm::kMap), Verdict::kPass);
+  // A find of a value no insert stored fails at once (quick reject).
+  events.push_back(Find(30000, 30001, 1, true, 999999));
+  EXPECT_EQ(CheckWith(events, Algorithm::kMap), Verdict::kFail);
+}
+
+TEST(MapSearchTest, StateBudgetProducesTimeout) {
+  CheckOptions options;
+  options.max_states = 0;
+  EXPECT_EQ(
+      Check(MakeHistory(ObjectKind::kMap, {Insert(0, 1, 1, 5, true)}), options)
+          .verdict,
+      Verdict::kTimeout);
 }
 
 // --- U6: minimizer -----------------------------------------------------------
