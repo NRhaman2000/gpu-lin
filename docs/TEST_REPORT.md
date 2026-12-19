@@ -1,0 +1,35 @@
+# GPU-Lin test report
+
+Results for the tests in [TEST_PLAN.md](TEST_PLAN.md). Each entry gives the build, hardware and exact command.
+
+## Environment
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-18 |
+| GPU | Tesla T4 (sm_75), driver 580.82.07, Google Colab |
+| Commit | `7ef174f` |
+| Build | `-DGPULIN_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75`; 39/39 unit tests passed |
+
+All runs used `gpulin_run` with the default operation mix (40% insert, 40% find, 20% erase).
+
+## Results
+
+| Test | Command (abbreviated) | Result | Status |
+| --- | --- | --- | --- |
+| T4 | `--target toy --threads 65536 --ops 16 --keys 8192 --runs 1` | 1,048,576 events, 0 malformed; verdict TIMEOUT (144 s) | Recording: pass. Verdict: see limitation below |
+| T4 | `--target toy --threads 65536 --ops 16 --keys 65536 --runs 1` | 1,048,576 events, 0 malformed, PASS in 0.78 s | Pass |
+| T5 | `--target toy --threads 65536 --ops 16 --keys 8192 --seed 42 --runs 2 --fixed-seed` | Both runs 0 malformed, so both issued the identical planned per-thread sequences | Pass |
+| T5 | `--target toy-p1 --threads 64 --ops 64 --keys 8 --runs 20` | Every saved FAIL history re-read from disk re-checked as FAIL | Pass |
+| T2 | `--target toy --threads 64 --ops 64 --keys 8 --runs 100` | 0 FAIL, 0 TIMEOUT | Pass |
+| T2 | `--target toy --threads 65536 --ops 16 --keys 8192 --runs 100` | Stopped: each run reached TIMEOUT | Not run; see limitation |
+| T3 | `--target toy-p1 --threads 64 --ops 64 --keys 8 --runs 100` | 100 FAIL (100%) | Pass |
+| T3 | `--target toy-p2 ...` same settings | 97 FAIL (97%) | Pass |
+| T3 | `--target toy-p3 ...` same settings | 100 FAIL (100%) | Pass |
+| T3 | Minimized timeline ≤ 10 operations | Not measured; minimizer redesign pending (DESIGN 3.9) | Open |
+
+Additional measurement: `--target toy --threads 8192 --ops 16 --keys 8192 --runs 1` gave 131,072 events, 0 malformed, PASS in 0.07 s.
+
+## Limitation: checker capacity on full-size runs
+
+At 65,536 threads and 8,192 keys (about 8 threads per key), the general search exceeded its budget on every run. On the T4 the operations on one key overlap more than in the CPU simulation used to set that default (DESIGN 3.8). At 65,536 keys (about 1 thread per key) and at 8,192 threads with 8,192 keys, the same check finished in under a second. Full-size runs with real contention therefore need a faster checker for maps. Until one exists, high-contention testing uses small thread counts, where the checker detected all three planted bugs at 97 to 100 percent.
