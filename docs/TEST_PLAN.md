@@ -30,9 +30,9 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | T6 | NFR3 | Toy table throughput with and without recording, 10 runs each | Overhead reported as a percentage with spread |
 | T7 | NFR2 | Check a 1,000,000-operation history on a laptop-class CPU | Under the NFR2 target |
 | T8 | FR4 | Count lines in each adapter | Reported per adapter |
-| T9 | Campaign | SlabHash, cuCollections and stdgpu: at least 100 runs each across key ranges 8, 64 and 1,024 | Histories, operations and verdicts reported; any FAIL minimized and saved |
+| T9 | Campaign | SlabHash, cuCollections and stdgpu: 100 runs each at key ranges 8, 64 and 1,024 (256, 2,048 and 65,536 threads, 16 operations each, so 512 to 1,024 operations per key) | Histories, operations and verdicts reported; any FAIL minimized and saved |
 | T10 | Triage | Each library target with `--threads 1`, 10 runs | Any FAIL is a sequential bug, reported separately from concurrency bugs |
-| T11 | Hypotheses H1 to H4 (DESIGN 3.4) | Targeted workloads for each hypothesis, including a single-threaded scenario for H1 and H4 | Each hypothesis confirmed with a minimized history, or rejected with the run count |
+| T11 | Hypotheses H1 to H5 (DESIGN 3.4) | Targeted workloads for each hypothesis, including a single-threaded scenario for H1 and H4 | Each hypothesis confirmed with a minimized history, or not observed with the run count |
 
 ## Planted bugs
 
@@ -50,3 +50,4 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | 2026-12-17 | T2, T3: small-thread settings, to stay within the checker's scaling limit (DESIGN 3.8); T3 timeline criterion waits for the minimizer redesign (DESIGN 3.9); T4 also checks events against the plan; P2 restated for the toy table's slot layout (DESIGN 3.5) |
 | 2026-12-19 | U7 added for the specialized map search |
 | 2026-12-19 | U6 rewritten for the sound minimizer; U8 and U9 added; T3 timeline criterion restored |
+| 2026-12-19 | T9 configurations fixed; T11 covers H5; "rejected" reworded to "not observed", since a test that finds nothing does not disprove a hypothesis. Library runs use `colab/run_libraries.ipynb`, with a full-size smoke run per library first |

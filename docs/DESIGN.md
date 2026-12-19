@@ -33,8 +33,9 @@ gpu-lin/
 ├── src/
 │   ├── core/                  # CPU: checker, models, I/O, minimizer, visualizer
 │   ├── cli/                   # gpulin command-line tool
-│   └── cuda/                  # GPU: recorder, workload kernel, adapters
-│       └── adapters/
+│   └── cuda/                  # GPU: recorder, workload kernels, adapters
+│       ├── adapters/          # One header per target (toy, SlabHash, cuco, stdgpu)
+│       └── targets/           # One translation unit per library (ADR 0007)
 ├── tools/porcupine/           # Go reference checker harness
 ├── tests/                     # GoogleTest unit tests (CPU) and GPU smoke tests
 ├── docs/                      # REQUIREMENTS, DESIGN, TEST_PLAN, adr/
@@ -104,11 +105,24 @@ Queue adapters provide `Enqueue(uint32_t) -> bool` and `Dequeue(uint32_t*) -> bo
 **Execution model.** An adapter declares `static constexpr bool kWarpCooperative`. Per-thread adapters (`false`) are called by each thread independently. Warp-cooperative adapters (`true`) require all 32 lanes of a warp to enter every call. For those, the workload kernel runs in rounds: in each round every lane draws one operation, and the warp calls `Insert`, `Erase` and `Find` in that fixed order, each with a per-lane `active` flag. Each lane records `start_ns` immediately before the call that carries its own operation and `end_ns` immediately after it, so the recorded interval still contains the operation's execution.
 
 ```cpp
-// Warp-cooperative variant (all 32 lanes call; `active` selects the lanes with work).
-__device__ bool Insert(bool active, uint32_t key, uint32_t value);
-__device__ bool Find(bool active, uint32_t key, uint32_t* value);
-__device__ bool Erase(bool active, uint32_t key);
+// Warp-cooperative variant. The DeviceView makes one Worker per thread, which
+// holds per-warp library state (SlabHash's allocator) for the whole kernel.
+// All 32 lanes call each function; `active` selects the lanes with work.
+__device__ Worker DeviceView::MakeWorker() const;
+__device__ bool Worker::Insert(bool active, uint32_t key, uint32_t value);
+__device__ bool Worker::Erase(bool active, uint32_t key);
+__device__ bool Worker::Find(bool active, uint32_t key, uint32_t* value);
 ```
+
+The round-based kernel is `MapWarpWorkloadKernel` in `src/cuda/warp_workload.cuh`. A call is skipped when no lane of the warp needs it (`__any_sync`). Threads past `threads` in the last warp take part as inactive lanes and record nothing, so `--threads 1` runs one real lane with 31 inactive ones. `RunAdapter` (`run_adapter.cuh`) picks the kernel from `kWarpCooperative`; both kernels use 256-thread blocks, a whole number of warps.
+
+**Adapter choices.** Each choice below shapes what a run exercises and is part of what a result means.
+
+| Target | Table size | Notes |
+| --- | --- | --- |
+| `slabhash` | `ceil(keys / 24)` buckets of 15-pair slabs | Most buckets need a second slab, so chained slabs and the allocator are always exercised. The adapter builds the device context itself (`initParameters`) because `GpuSlabHash` keeps it private and exits on CUDA errors; table layout, hash and allocator are the library's. Hash seed fixed at 1. |
+| `cuco-static-map` | `4 × keys` slots, rounded up by cuco | Empty key `0xFFFFFFFF`, erased key `0xFFFFFFFE`, empty value `0xFFFFFFFF`. Find reads the value through the returned iterator. |
+| `stdgpu-unordered-map` | `4 × keys` entries | Find reads the value through the returned iterator. A refused insert on a full table would show as a FAIL, so capacity is kept far above the key count. |
 
 **Target semantics.** Verified against each library's source at the pinned commit.
 
@@ -127,6 +141,7 @@ __device__ bool Erase(bool active, uint32_t key);
 | H2 | SlabHash | `deleteKey` locates the key with a plain load, then removes the slot with an unconditional `atomicExch` | If the slot changed in between, another key's pair is removed while the call returns false (lost key) | Concurrent |
 | H3 | SlabHash | `searchKey` reads the key and value words with separate 32-bit loads by different lanes | A concurrent delete and insert between the two loads returns a value never stored with that key (torn read) | Concurrent |
 | H4 | cuCollections | Insert probing stops at the first empty or erased slot in the probe window and claims it, without checking later windows for the key | After an erase earlier in a key's probe sequence, inserting a live key succeeds (duplicate key) | Possibly sequential |
+| H5 | stdgpu | `try_insert` locks the home bucket when it is empty but the end of the overflow list when it is occupied; `try_erase` can empty the home bucket in between | Two inserts of the same key, one into the emptied bucket and one into the list, both succeed (duplicate key) | Concurrent |
 
 ### 3.5 Toy tables (`src/cuda/adapters/toy_map.cuh`)
 
@@ -212,7 +227,7 @@ Witnesses start from the empty state. The first version (unrestricted ddmin) was
 
 ### 3.11 Command-line interface (`src/cli/main.cc`)
 
-Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed` and `--check-seconds` (default 300), for the toy targets `toy`, `toy-p1`, `toy-p2` and `toy-p3`. It checks with `stop_at_first_failure`, and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`).
+Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed` and `--check-seconds` (default 300), for the toy targets `toy`, `toy-p1`, `toy-p2` and `toy-p3`, and for `slabhash`, `cuco-static-map` and `stdgpu-unordered-map` when their build options are on. Running it without arguments lists the targets of the build. It checks with `stop_at_first_failure`, and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`).
 
 ```
 gpulin run    --target toy|toy-p1|toy-p2|toy-p3|slabhash|cuco|stdgpu|queue
@@ -229,6 +244,14 @@ Exit status: 0 = all PASS, 2 = at least one FAIL, 1 = error. `run` and `view` wi
 
 CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler is found) adds `src/cuda/` and the GPU commands. With it OFF, the core library, CLI (`check`, `export`, `view`) and unit tests build with any C++17 compiler. CUDA architectures default to `75;80;86;89;90`.
 
+Library targets are off by default and enabled one by one (ADR 0007):
+
+| Option | Downloads (pinned) |
+| --- | --- |
+| `GPULIN_WITH_SLABHASH` | SlabHash `eec7135a`, with its SlabAlloc submodule `d6550289` |
+| `GPULIN_WITH_CUCO` | cuCollections `d3f8e612` and CCCL `v3.6.1` (`51ff67e0`, checked at configure time) |
+| `GPULIN_WITH_STDGPU` | stdgpu `503c63af`, built with its tests, examples and benchmarks off |
+
 ## 5. Decision records
 
 | ADR | Decision |
@@ -239,6 +262,7 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | [0004](adr/0004-per-key-partitioning.md) | Map histories are checked per key |
 | [0005](adr/0005-specialized-map-search.md) | Map partitions use a search specialized for the register model |
 | [0006](adr/0006-sound-minimization.md) | The minimizer applies only reductions that preserve failure |
+| [0007](adr/0007-library-per-translation-unit.md) | Each third-party library is compiled in its own translation unit |
 
 ## 6. Traceability
 
@@ -267,3 +291,5 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | 2026-12-17 | 3.11: target names `toy-p1` to `toy-p3` replace `toy-buggy`; interim `gpulin_run` driver documented |
 | 2026-12-19 | 3.8: map partitions use the specialized search of ADR 0005; scaling table updated |
 | 2026-12-19 | 3.8: early stop and wall-clock limit; 3.9: minimizer redesigned (ADR 0006); 3.10: visualizer specified as built; 3.11: driver saves witness and timeline |
+| 2026-12-19 | 3.4: round-based kernel built (`warp_workload.cuh`) with the `Worker` interface; adapters for SlabHash, cuCollections and stdgpu with their sizing choices; hypothesis H5 (stdgpu) added from source review; 3.11 and 4: library targets and build options (ADR 0007) |
+| 2026-12-19 | 3.10: timeline page sets a white background, so it stays readable in dark-mode viewers |

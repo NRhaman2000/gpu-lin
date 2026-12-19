@@ -132,7 +132,8 @@ bool WriteTimelineHtml(const std::string& path,
   std::fprintf(f,
                "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
                "<title>%s</title>\n<style>body{font-family:system-ui,sans-"
-               "serif;margin:24px;color:#222}table{border-collapse:collapse;"
+               "serif;margin:24px;color:#222;background:#fff}table{border-"
+               "collapse:collapse;"
                "font-size:13px}td,th{border:1px solid #ccc;padding:3px 8px;"
                "text-align:left}text{font-size:11px}</style></head><body>\n"
                "<h2>%s</h2>\n<p>%zu operations over %" PRIu64
