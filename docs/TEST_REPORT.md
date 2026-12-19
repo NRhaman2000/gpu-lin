@@ -33,3 +33,33 @@ Additional measurement: `--target toy --threads 8192 --ops 16 --keys 8192 --runs
 ## Limitation: checker capacity on full-size runs
 
 At 65,536 threads and 8,192 keys (about 8 threads per key), the general search exceeded its budget on every run. On the T4 the operations on one key overlap more than in the CPU simulation used to set that default (DESIGN 3.8). At 65,536 keys (about 1 thread per key) and at 8,192 threads with 8,192 keys, the same check finished in under a second. Full-size runs with real contention therefore need a faster checker for maps. Until one exists, high-contention testing uses small thread counts, where the checker detected all three planted bugs at 97 to 100 percent.
+
+## Run 2: specialized map search (ADR 0005)
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-18 |
+| GPU | Tesla T4, Google Colab (same environment as above) |
+| Commit | `afe5217` |
+| Build | 42/42 unit tests passed |
+
+| Test | Command (abbreviated) | Result | Status |
+| --- | --- | --- | --- |
+| T2 | `--target toy --threads 65536 --ops 16 --keys 8192 --runs 20` | 0 FAIL, 0 TIMEOUT | Pass (run 1: every run reached TIMEOUT) |
+| T3 | `--target toy-p1 --threads 65536 --ops 16 --keys 1024 --runs 5` | 5 FAIL (100%) | Pass |
+| T3 | `--target toy-p2 ...` same settings | 5 FAIL (100%) | Pass |
+| T3 | `--target toy-p3 ...` same settings | 5 FAIL (100%) | Pass; slow (the three targets together took 14 minutes, almost all of it P3) |
+
+Contention ladder, correct table, 65,536 threads × 16 operations, one run each:
+
+| Keys | Threads per key | Verdict | Check time |
+| --- | --- | --- | --- |
+| 4,096 | 16 | PASS | 0.39 s |
+| 1,024 | 64 | PASS | 0.39 s |
+| 256 | 256 | PASS | 2.07 s |
+| 64 | 1,024 | TIMEOUT | 40.98 s |
+
+Findings:
+
+- The map search checks full-size runs with up to 256 threads per key in about 2 seconds on Colab's CPU. The general search reached its budget at 8.
+- Proving FAIL for P3 (a double erase) at 64 threads per key takes minutes per run: the search tries many insert orders before it exhausts them. A faster proof for this case is open work.
