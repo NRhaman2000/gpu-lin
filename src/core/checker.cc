@@ -104,6 +104,45 @@ void BuildEntryList(const std::vector<Event>& events,
   }
 }
 
+/// Shared stop request for all workers of one Check call: set when a
+/// partition fails (with stop_at_first_failure) or when the wall-clock limit
+/// passes. Searches poll it and give up when it is set.
+class StopSignal {
+ public:
+  explicit StopSignal(double max_seconds)
+      : has_deadline_(max_seconds > 0),
+        deadline_(
+            std::chrono::steady_clock::now() +
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(max_seconds))) {}
+
+  void RequestStop() { stop_.store(true, std::memory_order_relaxed); }
+
+  /// Returns true if the search should stop. Reads the clock only every
+  /// 4,096 steps, so polling costs almost nothing.
+  bool ShouldStop(uint64_t step) {
+    if (stop_.load(std::memory_order_relaxed)) return true;
+    if (has_deadline_ && (step & 4095) == 0 &&
+        std::chrono::steady_clock::now() > deadline_) {
+      deadline_passed_.store(true, std::memory_order_relaxed);
+      stop_.store(true, std::memory_order_relaxed);
+      return true;
+    }
+    return false;
+  }
+
+  bool stopped() const { return stop_.load(std::memory_order_relaxed); }
+  bool deadline_passed() const {
+    return deadline_passed_.load(std::memory_order_relaxed);
+  }
+
+ private:
+  const bool has_deadline_;
+  const std::chrono::steady_clock::time_point deadline_;
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> deadline_passed_{false};
+};
+
 template <typename Model>
 struct CacheKey {
   Bitset linearized;
@@ -123,7 +162,8 @@ struct CacheKeyHash {
 /// Decides whether `events` is linearizable with respect to `Model`.
 template <typename Model>
 Verdict Search(const std::vector<Event>& events, uint64_t max_states,
-               uint64_t max_cache_entries, uint64_t* states_explored) {
+               uint64_t max_cache_entries, StopSignal* stop,
+               uint64_t* states_explored) {
   const size_t n = events.size();
   *states_explored = 0;
   if (n == 0) return Verdict::kPass;
@@ -139,7 +179,9 @@ Verdict Search(const std::vector<Event>& events, uint64_t max_states,
 
   Entry* entry = head.next;
   while (head.next != nullptr) {
-    if (++*states_explored > max_states) return Verdict::kTimeout;
+    if (++*states_explored > max_states || stop->ShouldStop(*states_explored)) {
+      return Verdict::kTimeout;
+    }
 
     if (entry->is_call) {
       Model next_state = state;
@@ -249,7 +291,8 @@ bool PreservingOpLegal(const Event& e, const MapState& s) {
 }
 
 Verdict MapSearch(const std::vector<Event>& events, uint64_t max_states,
-                  uint64_t max_cache_entries, uint64_t* states_explored) {
+                  uint64_t max_cache_entries, StopSignal* stop,
+                  uint64_t* states_explored) {
   const size_t n = events.size();
   *states_explored = 0;
   if (n == 0) return Verdict::kPass;
@@ -371,7 +414,9 @@ Verdict MapSearch(const std::vector<Event>& events, uint64_t max_states,
         moved = true;
       }
       *states_explored += 1;
-      if (*states_explored > max_states) return Verdict::kTimeout;
+      if (*states_explored > max_states || stop->ShouldStop(*states_explored)) {
+        return Verdict::kTimeout;
+      }
     }
     if (head.next == nullptr) return Verdict::kPass;
 
@@ -442,19 +487,19 @@ constexpr uint64_t kCacheEntryOverhead = 128;
 
 Verdict SearchFor(ObjectKind kind, Algorithm algorithm,
                   const std::vector<Event>& events, uint64_t max_states,
-                  uint64_t memory_bytes, uint64_t* states) {
+                  uint64_t memory_bytes, StopSignal* stop, uint64_t* states) {
   const uint64_t entry_bytes =
       (events.size() + 63) / 64 * sizeof(uint64_t) + kCacheEntryOverhead;
   const uint64_t max_entries = memory_bytes / entry_bytes;
   if (kind == ObjectKind::kQueue) {
-    return Search<QueueModel>(events, max_states, max_entries, states);
+    return Search<QueueModel>(events, max_states, max_entries, stop, states);
   }
   if (algorithm == Algorithm::kGeneric) {
-    return Search<RegisterModel>(events, max_states, max_entries, states);
+    return Search<RegisterModel>(events, max_states, max_entries, stop, states);
   }
   const uint64_t map_entries =
       memory_bytes / (sizeof(MapCacheKey) + kCacheEntryOverhead);
-  return MapSearch(events, max_states, map_entries, states);
+  return MapSearch(events, max_states, map_entries, stop, states);
 }
 
 /// Splits a history into independently checkable partitions (ADR 0004).
@@ -491,12 +536,24 @@ CheckResult Check(const History& history, const CheckOptions& options) {
   // Each worker runs one search at a time, so the budget is split evenly.
   const uint64_t memory_per_job = options.max_memory_bytes / std::max(1u, jobs);
 
+  StopSignal stop(options.max_seconds);
   std::atomic<size_t> next{0};
   auto worker = [&]() {
     for (size_t i = next++; i < parts.size(); i = next++) {
-      parts[i].verdict = SearchFor(history.config.kind, options.algorithm,
-                                   parts[i].events, options.max_states,
-                                   memory_per_job, &parts[i].states_explored);
+      PartitionResult& part = parts[i];
+      if (stop.stopped() && !stop.deadline_passed()) {
+        part.checked = false;  // Another partition already failed.
+        continue;
+      }
+      part.verdict = SearchFor(history.config.kind, options.algorithm,
+                               part.events, options.max_states, memory_per_job,
+                               &stop, &part.states_explored);
+      if (part.verdict == Verdict::kFail && options.stop_at_first_failure) {
+        stop.RequestStop();
+      } else if (part.verdict == Verdict::kTimeout && stop.stopped() &&
+                 !stop.deadline_passed()) {
+        part.checked = false;  // Interrupted because another one failed.
+      }
     }
   };
   std::vector<std::thread> pool;
@@ -507,6 +564,10 @@ CheckResult Check(const History& history, const CheckOptions& options) {
   CheckResult result;
   result.partitions = parts.size();
   for (PartitionResult& p : parts) {
+    if (!p.checked) {
+      ++result.unchecked;
+      continue;
+    }
     if (p.verdict == Verdict::kPass) continue;
     if (p.verdict == Verdict::kFail) {
       result.verdict = Verdict::kFail;
@@ -519,47 +580,6 @@ CheckResult Check(const History& history, const CheckOptions& options) {
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
           .count();
   return result;
-}
-
-std::vector<Event> Minimize(const std::vector<Event>& events, ObjectKind kind) {
-  auto fails = [kind](const std::vector<Event>& candidate) {
-    History h;
-    h.config.kind = kind;
-    h.events = candidate;
-    CheckOptions options;
-    options.jobs = 1;
-    return Check(h, options).verdict == Verdict::kFail;
-  };
-
-  // ddmin (Zeller and Hildebrandt, 2002), complement-only variant: the result
-  // is 1-minimal because the final pass tries removing every single event.
-  std::vector<Event> current = events;
-  size_t granularity = 2;
-  while (current.size() >= 2) {
-    const size_t chunk = (current.size() + granularity - 1) / granularity;
-    bool reduced = false;
-    for (size_t begin = 0; begin < current.size(); begin += chunk) {
-      const size_t end = std::min(begin + chunk, current.size());
-      std::vector<Event> complement;
-      complement.reserve(current.size() - (end - begin));
-      complement.insert(complement.end(), current.begin(),
-                        current.begin() + static_cast<std::ptrdiff_t>(begin));
-      complement.insert(complement.end(),
-                        current.begin() + static_cast<std::ptrdiff_t>(end),
-                        current.end());
-      if (fails(complement)) {
-        current = std::move(complement);
-        granularity = std::max<size_t>(granularity - 1, 2);
-        reduced = true;
-        break;
-      }
-    }
-    if (!reduced) {
-      if (granularity >= current.size()) break;
-      granularity = std::min(current.size(), granularity * 2);
-    }
-  }
-  return current;
 }
 
 }  // namespace gpulin

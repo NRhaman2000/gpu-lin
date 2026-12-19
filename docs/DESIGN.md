@@ -180,7 +180,8 @@ The Wing-Gong algorithm with Lowe's memoization:
 3. **Search.** Maintain a doubly linked list of call and return entries sorted by time. Repeatedly take the earliest call entry whose operation is minimal, apply it to the model, and continue if the model's result matches the recorded result; otherwise try the next candidate, backtracking on dead ends.
 4. **Memoize.** Cache each visited `(bitset of linearized ops, model state)` pair and prune revisits.
 5. **Result.** PASS, or FAIL with the failing partition and the longest linearizable prefix found.
-6. **Budget.** The search stops with TIMEOUT when it exceeds `max_states` or when its cache exceeds its share of `max_memory_bytes` (default 2 GiB over all workers).
+6. **Budget.** The search stops with TIMEOUT when it exceeds `max_states` or when its cache exceeds its share of `max_memory_bytes` (default 2 GiB over all workers). `max_seconds` adds a wall-clock limit for the whole check.
+7. **Early stop.** With `stop_at_first_failure`, the first failing partition ends the check. The verdict is still exact (FAIL); partitions not yet decided are counted in `CheckResult::unchecked`, never reported as PASS. Proving FAIL can take far longer than finding PASS, because every alternative must be exhausted; on a T4 P3 history at 64 threads per key, a full check took minutes per run while the first failing key was found in well under a second on CPU-simulated equivalents.
 
 **Map partitions** use the specialized search of [ADR 0005](adr/0005-specialized-map-search.md) (`Algorithm::kMap`, the default). The steps above describe the general search (`Algorithm::kGeneric`), which queues always use.
 
@@ -195,19 +196,23 @@ The Wing-Gong algorithm with Lowe's memoization:
 
 On a T4, real overlap is higher than in the synthetic histories: the general search reached its budget at 65,536 threads and 8,192 keys (TEST_REPORT).
 
-### 3.9 Minimizer (`src/core/minimize.cc`)
+### 3.9 Minimizer (`src/core/minimize.cc`, `include/gpulin/minimize.h`)
 
-Delta debugging (ddmin) over the events of a failing partition: remove subsets while the result is still FAIL, until no single event can be removed. Output is a 1-minimal failing history.
+Shrinks the events of a failing partition to a witness whose failure implies the original's ([ADR 0006](adr/0006-sound-minimization.md)), by repeating three reductions until none applies:
 
-**Open issue (found 2026-12-17).** Removing a successful insert or erase changes the state seen by the operations after it, so a smaller history can fail when the original failure lies elsewhere. On planted-bug histories ddmin returned one successful erase, which fails only because its insert was removed. Removing operations that do not change state (finds, failed inserts and erases) is sound. The minimizer will be redesigned before it is used for FR3; until then `gpulin_run` reports the failing key and saves the full history.
+1. Delta debugging restricted to state-preserving operations (finds and failed operations).
+2. Keeping the shortest failing prefix that ends at a quiescent point (binary search).
+3. For maps, dropping the longest prefix that ends at a quiescent point where the key must be absent, if the rest still fails (at most 64 cut points are tried).
 
-### 3.10 Visualizer (`src/core/visualize.cc`)
+Witnesses start from the empty state. The first version (unrestricted ddmin) was found unsound on 2026-12-17: it reduced a planted-bug history to one erase whose insert it had removed.
 
-Writes one self-contained HTML file with inline SVG and no external dependencies: one row per thread, one bar per operation from `start_ns` to `end_ns`, labelled with the call and result. Events in the minimized failure are highlighted.
+### 3.10 Visualizer (`src/core/visualize.cc`, `include/gpulin/visualize.h`)
+
+`WriteTimelineHtml` writes one self-contained HTML file with inline SVG and no external dependencies: one row per thread, one bar per operation from `start_ns` to `end_ns`, labelled with the call and result (also as a hover title), followed by a table of the events in start order. It is meant for witnesses and rejects histories above 5,000 events.
 
 ### 3.11 Command-line interface (`src/cli/main.cc`)
 
-Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed`, for the toy targets `toy`, `toy-p1`, `toy-p2` and `toy-p3`.
+Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed` and `--check-seconds` (default 300), for the toy targets `toy`, `toy-p1`, `toy-p2` and `toy-p3`. It checks with `stop_at_first_failure`, and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`).
 
 ```
 gpulin run    --target toy|toy-p1|toy-p2|toy-p3|slabhash|cuco|stdgpu|queue
@@ -233,6 +238,7 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | [0003](adr/0003-globaltimer-history-clock.md) | `%globaltimer` is the history clock, with strict ordering |
 | [0004](adr/0004-per-key-partitioning.md) | Map histories are checked per key |
 | [0005](adr/0005-specialized-map-search.md) | Map partitions use a search specialized for the register model |
+| [0006](adr/0006-sound-minimization.md) | The minimizer applies only reductions that preserve failure |
 
 ## 6. Traceability
 
@@ -260,3 +266,4 @@ CMake 3.24+, C++17. Option `GPULIN_ENABLE_CUDA` (default ON when a CUDA compiler
 | 2026-12-17 | 3.9: deletion-based ddmin found unsound for state-changing operations; minimizer marked for redesign |
 | 2026-12-17 | 3.11: target names `toy-p1` to `toy-p3` replace `toy-buggy`; interim `gpulin_run` driver documented |
 | 2026-12-19 | 3.8: map partitions use the specialized search of ADR 0005; scaling table updated |
+| 2026-12-19 | 3.8: early stop and wall-clock limit; 3.9: minimizer redesigned (ADR 0006); 3.10: visualizer specified as built; 3.11: driver saves witness and timeline |

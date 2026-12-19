@@ -34,6 +34,12 @@ struct CheckOptions {
   /// Memory budget for the search caches of all workers together.
   uint64_t max_memory_bytes = uint64_t{2} << 30;
   Algorithm algorithm = Algorithm::kMap;
+  /// Stop as soon as any partition fails. The verdict is still exact (FAIL);
+  /// partitions not yet decided are reported as unchecked, not as PASS.
+  bool stop_at_first_failure = false;
+  /// Wall-clock limit for the whole check in seconds; 0 means no limit.
+  /// Partitions undecided at the limit are reported as TIMEOUT.
+  double max_seconds = 0.0;
 };
 
 /// Outcome for one checked partition.
@@ -42,12 +48,14 @@ struct PartitionResult {
   Verdict verdict = Verdict::kPass;
   std::vector<Event> events;  ///< Events of this partition.
   uint64_t states_explored = 0;
+  bool checked = true;  ///< False if skipped after another partition failed.
 };
 
 struct CheckResult {
   Verdict verdict = Verdict::kPass;       ///< Worst verdict over partitions.
   std::vector<PartitionResult> failures;  ///< Failing or timed-out partitions.
   size_t partitions = 0;
+  size_t unchecked = 0;  ///< Partitions skipped by stop_at_first_failure.
   double seconds = 0.0;
 };
 
@@ -57,10 +65,6 @@ struct CheckResult {
 /// and checked in parallel; queue histories are checked whole. Implements the
 /// Wing-Gong search with Lowe's memoization (docs/DESIGN.md section 3.8).
 CheckResult Check(const History& history, const CheckOptions& options = {});
-
-/// Returns a 1-minimal subset of `events` that is still not linearizable,
-/// using delta debugging. `events` must fail a check against `kind`.
-std::vector<Event> Minimize(const std::vector<Event>& events, ObjectKind kind);
 
 }  // namespace gpulin
 

@@ -13,8 +13,10 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | U3 | Checker | Hand-written histories: sequential, overlapping, textbook linearizable and non-linearizable cases, equal timestamps | Expected verdict on every case |
 | U4 | Partitioning | Multi-key histories with one bad key | FAIL attributed to the correct key |
 | U5 | History I/O | Round trip; bad magic; wrong `event_size`; truncated file | Identical events after round trip; clear errors otherwise |
-| U6 | Minimizer | Failing histories padded with irrelevant events | Output still fails and is 1-minimal |
+| U6 | Minimizer (ADR 0006) | Planted double insert, double erase and stale read inside long valid histories; 300 random failing histories; a passing history | Witness fails, is a subset of the input, and has the expected size (2, 3 and 1 events); passing input is returned unchanged |
 | U7 | Map search (ADR 0005) | 20,000 random single-key histories with heavy overlap, two thirds with one corrupted result; repeated and unique insert values | Same verdict as the general search on every history |
+| U8 | Visualizer | Two-event timeline; title with HTML characters; 5,001 events; unwritable path | Bars, labels and table present and escaped; oversized input and bad path rejected with an error |
+| U9 | Check options | One failing key among 50 with early stop; wall-clock limit of 1 ns | 49 partitions unchecked and FAIL attributed to the right key; TIMEOUT |
 
 ## System tests (GPU)
 
@@ -22,7 +24,7 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | --- | --- | --- | --- |
 | T1 | FR2, NFR1 | Generate 1,000 random histories (linearizable and mutated) and check each with GPU-Lin and Porcupine | 1,000 / 1,000 verdicts agree |
 | T2 | NFR1 | 100 runs of the correct toy table at default settings and at `--threads 64 --ops 64 --keys 8` | 0 FAIL verdicts |
-| T3 | FR2, FR3 | Planted bugs P1 to P3 (below), 100 runs each at `--threads 64 --ops 64 --keys 8` | Each detected in at least one run; detection rate reported; minimized timeline ≤ 10 operations (after the minimizer redesign, DESIGN 3.9) |
+| T3 | FR2, FR3 | Planted bugs P1 to P3 (below), 100 runs each at `--threads 64 --ops 64 --keys 8` | Each detected in at least one run; detection rate reported; witness timeline ≤ 10 operations |
 | T4 | FR1 | One run at 65,536 threads × 16 operations | Event count = 1,048,576; every event well-formed and matching the planned operation |
 | T5 | FR5 | Same seed twice | Identical per-thread operation sequences; a saved FAIL history re-checks as FAIL |
 | T6 | NFR3 | Toy table throughput with and without recording, 10 runs each | Overhead reported as a percentage with spread |
@@ -47,3 +49,4 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | 2026-12-16 | Baselined |
 | 2026-12-17 | T2, T3: small-thread settings, to stay within the checker's scaling limit (DESIGN 3.8); T3 timeline criterion waits for the minimizer redesign (DESIGN 3.9); T4 also checks events against the plan; P2 restated for the toy table's slot layout (DESIGN 3.5) |
 | 2026-12-19 | U7 added for the specialized map search |
+| 2026-12-19 | U6 rewritten for the sound minimizer; U8 and U9 added; T3 timeline criterion restored |

@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <random>
 #include <vector>
 
+#include "gpulin/minimize.h"
 #include "gpulin/model.h"
 #include "test_util.h"
 
@@ -134,6 +136,38 @@ TEST(CheckerTest, MemoryBudgetProducesTimeout) {
   options.jobs = 1;
   options.max_memory_bytes = 4096;  // Room for about 30 cache entries.
   EXPECT_EQ(Check(h, options).verdict, Verdict::kTimeout);
+}
+
+TEST(CheckerTest, StopAtFirstFailureSkipsRemainingKeys) {
+  std::vector<Event> events = {Find(0, 1, 0, true, 42)};  // Key 0 fails.
+  for (uint64_t key = 1; key <= 49; ++key) {
+    events.push_back(Insert(0, 1, key, key, true));
+  }
+  CheckOptions options;
+  options.jobs = 1;  // Keys are checked in order: 0 first.
+  options.stop_at_first_failure = true;
+  const CheckResult result =
+      Check(MakeHistory(ObjectKind::kMap, events), options);
+  EXPECT_EQ(result.verdict, Verdict::kFail);
+  EXPECT_EQ(result.partitions, 50u);
+  EXPECT_EQ(result.unchecked, 49u);
+  ASSERT_EQ(result.failures.size(), 1u);
+  EXPECT_EQ(result.failures[0].key, 0u);
+}
+
+TEST(CheckerTest, WallClockLimitProducesTimeout) {
+  std::vector<Event> events;
+  for (uint64_t i = 0; i < 40; ++i) {
+    events.push_back(Insert(i, 1000 + i, 1, i, i == 0));
+  }
+  events.push_back(Find(2000, 2001, 1, true, 999));  // Unsatisfiable.
+  CheckOptions options;
+  options.algorithm = Algorithm::kGeneric;
+  options.max_seconds = 1e-9;
+  const CheckResult result =
+      Check(MakeHistory(ObjectKind::kMap, events), options);
+  EXPECT_EQ(result.verdict, Verdict::kTimeout);
+  EXPECT_EQ(result.unchecked, 0u);
 }
 
 // --- U4: partitioning --------------------------------------------------------
@@ -335,6 +369,28 @@ TEST(MapSearchTest, StateBudgetProducesTimeout) {
 
 // --- U6: minimizer -----------------------------------------------------------
 
+/// Appends a valid, sequential insert-find-erase cycle on `key` starting at
+/// `*t`, with gaps so that every cycle boundary is a quiescent point.
+void AppendValidCycle(std::vector<Event>* events, uint64_t* t, uint64_t key,
+                      uint64_t value) {
+  events->push_back(Insert(*t, *t + 5, key, value, true));
+  events->push_back(Find(*t + 10, *t + 15, key, true, value));
+  events->push_back(Erase(*t + 20, *t + 25, key, true));
+  events->push_back(Find(*t + 30, *t + 35, key, false));
+  *t += 50;
+}
+
+bool IsSubset(const std::vector<Event>& small, const std::vector<Event>& big) {
+  for (const Event& s : small) {
+    bool found = false;
+    for (const Event& b : big) {
+      if (std::memcmp(&s, &b, sizeof(Event)) == 0) found = true;
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
 TEST(MinimizerTest, ReducesToTheConflictingPair) {
   std::vector<Event> events;
   for (uint64_t i = 0; i < 20; ++i) {
@@ -342,26 +398,102 @@ TEST(MinimizerTest, ReducesToTheConflictingPair) {
   }
   events.push_back(Insert(300, 330, 1, 5, true));
   events.push_back(Insert(310, 340, 1, 6, true));
-  // Noise on an unrelated key; every one of these is individually legal.
   for (uint64_t i = 0; i < 10; ++i) {
-    events.push_back(Find(400 + i * 50, 420 + i * 50, 2, false));
+    events.push_back(Find(400 + i * 50, 420 + i * 50, 1, true, 5));
   }
   ASSERT_EQ(CheckMap(events), Verdict::kFail);
 
   const std::vector<Event> minimal = Minimize(events, ObjectKind::kMap);
   EXPECT_EQ(CheckMap(minimal), Verdict::kFail);
+  EXPECT_TRUE(IsSubset(minimal, events));
   ASSERT_EQ(minimal.size(), 2u);
   EXPECT_EQ(minimal[0].op, OpType::kInsert);
   EXPECT_EQ(minimal[1].op, OpType::kInsert);
+}
 
-  // 1-minimal: removing any single event makes the history pass.
-  for (size_t skip = 0; skip < minimal.size(); ++skip) {
-    std::vector<Event> smaller;
-    for (size_t i = 0; i < minimal.size(); ++i) {
-      if (i != skip) smaller.push_back(minimal[i]);
-    }
-    EXPECT_NE(CheckMap(smaller), Verdict::kFail);
+TEST(MinimizerTest, DoubleInsertInsideLongHistory) {
+  std::vector<Event> events;
+  uint64_t t = 0;
+  for (uint64_t i = 0; i < 30; ++i) AppendValidCycle(&events, &t, 1, i + 1);
+  events.push_back(Insert(t, t + 10, 1, 100, true));      // Planted bug:
+  events.push_back(Insert(t + 2, t + 12, 1, 101, true));  // both succeed.
+  events.push_back(Erase(t + 20, t + 25, 1, true));
+  t += 50;
+  for (uint64_t i = 0; i < 30; ++i) AppendValidCycle(&events, &t, 1, i + 200);
+  ASSERT_EQ(CheckMap(events), Verdict::kFail);
+
+  const std::vector<Event> minimal = Minimize(events, ObjectKind::kMap);
+  EXPECT_EQ(CheckMap(minimal), Verdict::kFail);
+  EXPECT_TRUE(IsSubset(minimal, events));
+  ASSERT_EQ(minimal.size(), 2u);
+  EXPECT_EQ(minimal[0].arg, 100u);
+  EXPECT_EQ(minimal[1].arg, 101u);
+}
+
+TEST(MinimizerTest, DoubleEraseKeepsItsInsert) {
+  // The witness must keep the insert: two erases alone would fail for a
+  // different reason (nothing to erase), which is exactly the misleading
+  // output the old minimizer produced.
+  std::vector<Event> events;
+  uint64_t t = 0;
+  for (uint64_t i = 0; i < 20; ++i) AppendValidCycle(&events, &t, 1, i + 1);
+  events.push_back(Insert(t, t + 5, 1, 100, true));
+  events.push_back(Erase(t + 10, t + 20, 1, true));  // Planted bug:
+  events.push_back(Erase(t + 12, t + 22, 1, true));  // both succeed.
+  t += 50;
+  for (uint64_t i = 0; i < 20; ++i) AppendValidCycle(&events, &t, 1, i + 200);
+  ASSERT_EQ(CheckMap(events), Verdict::kFail);
+
+  const std::vector<Event> minimal = Minimize(events, ObjectKind::kMap);
+  EXPECT_EQ(CheckMap(minimal), Verdict::kFail);
+  ASSERT_EQ(minimal.size(), 3u);
+  EXPECT_EQ(minimal[0].op, OpType::kInsert);
+  EXPECT_EQ(minimal[1].op, OpType::kErase);
+  EXPECT_EQ(minimal[2].op, OpType::kErase);
+}
+
+TEST(MinimizerTest, StaleFindReducesToTheFind) {
+  // The key is provably absent before the stale find (the erase completed
+  // and nothing was inserted since), so everything before it can go: the
+  // witness is the find alone, starting from the empty state.
+  std::vector<Event> events;
+  uint64_t t = 0;
+  for (uint64_t i = 0; i < 20; ++i) AppendValidCycle(&events, &t, 1, i + 1);
+  events.push_back(Insert(t, t + 5, 1, 100, true));
+  events.push_back(Erase(t + 10, t + 15, 1, true));
+  events.push_back(Find(t + 20, t + 25, 1, true, 100));  // Stale read.
+  t += 50;
+  for (uint64_t i = 0; i < 20; ++i) AppendValidCycle(&events, &t, 1, i + 200);
+
+  const std::vector<Event> minimal = Minimize(events, ObjectKind::kMap);
+  EXPECT_EQ(CheckMap(minimal), Verdict::kFail);
+  ASSERT_EQ(minimal.size(), 1u);
+  EXPECT_EQ(minimal[0].op, OpType::kFind);
+  EXPECT_EQ(minimal[0].ret_value, 100u);
+}
+
+TEST(MinimizerTest, WitnessesOfRandomFailuresFailAndAreSubsets) {
+  std::mt19937_64 rng(31);
+  int minimized = 0;
+  for (int trial = 0; trial < 300; ++trial) {
+    const auto events = RandomOverlappingHistory(rng, 6 + rng() % 30,
+                                                 /*unique_values=*/true,
+                                                 /*corrupt=*/true);
+    if (CheckMap(events) != Verdict::kFail) continue;
+    const std::vector<Event> minimal = Minimize(events, ObjectKind::kMap);
+    ASSERT_EQ(CheckMap(minimal), Verdict::kFail) << "trial " << trial;
+    ASSERT_TRUE(IsSubset(minimal, events)) << "trial " << trial;
+    ASSERT_LE(minimal.size(), events.size());
+    ++minimized;
   }
+  EXPECT_GT(minimized, 100);
+}
+
+TEST(MinimizerTest, PassingHistoryIsReturnedUnchanged) {
+  std::vector<Event> events;
+  uint64_t t = 0;
+  AppendValidCycle(&events, &t, 1, 7);
+  EXPECT_EQ(Minimize(events, ObjectKind::kMap).size(), events.size());
 }
 
 }  // namespace

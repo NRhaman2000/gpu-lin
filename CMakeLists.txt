@@ -27,6 +27,8 @@ add_library(gpulin_core
   src/core/model.cc
   src/core/history_io.cc
   src/core/checker.cc
+  src/core/minimize.cc
+  src/core/visualize.cc
 )
 add_library(gpulin::core ALIAS gpulin_core)
 target_include_directories(gpulin_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
