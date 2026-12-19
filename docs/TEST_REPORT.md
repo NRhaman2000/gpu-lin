@@ -63,3 +63,31 @@ Findings:
 
 - The map search checks full-size runs with up to 256 threads per key in about 2 seconds on Colab's CPU. The general search reached its budget at 8.
 - Proving FAIL for P3 (a double erase) at 64 threads per key takes minutes per run: the search tries many insert orders before it exhausts them. A faster proof for this case is open work.
+
+## Run 3: early stop, sound minimizer, timelines (ADR 0006)
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-18 |
+| GPU | Tesla T4, Google Colab |
+| Commit | `f86b4b2` |
+| Build | 52/52 unit tests passed |
+
+| Test | Command (abbreviated) | Result | Status |
+| --- | --- | --- | --- |
+| T4 | `--target toy --threads 65536 --ops 16 --keys 8192 --runs 1` | 1,048,576 events, 0 malformed, PASS in 0.43 s | Pass (run 1: TIMEOUT) |
+| T5 | Same seed twice, then saved P1 failures re-read | Both runs 0 malformed and PASS; saved histories re-check as FAIL; witness and timeline saved | Pass |
+| T2 | `--target toy --threads 64 --ops 64 --keys 8 --runs 100` | 0 FAIL, 0 TIMEOUT | Pass |
+| T2 | `--target toy --threads 65536 --ops 16 --keys 8192 --runs 20` | 0 FAIL, 0 TIMEOUT | Pass |
+| T3 | P1, P2, P3 at `--threads 64 --ops 64 --keys 8 --runs 100` | 100%, 96%, 100% detected | Pass |
+| T3 | P1, P2, P3 at `--threads 65536 --ops 16 --keys 1024 --runs 5` | 5/5 each; all 15 runs took 11 s in total (run 2: 14 minutes) | Pass |
+
+Contention ladder, correct table, one run each: 4,096 keys PASS 0.38 s; 1,024 keys PASS 0.37 s; 256 keys PASS 0.82 s; 64 keys TIMEOUT 81.86 s.
+
+Witness sizes for the 296 failing T3 runs at 64 threads and 8 keys (from `t3.log`; 287 lines counted in the 10 most frequent sizes shown):
+
+| Events in witness | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 12 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Runs | 9 | 54 | 54 | 48 | 53 | 27 | 22 | 10 | 5 | 5 |
+
+282 of the 287 counted witnesses have 10 events or fewer; 5 have 12. The T3 timeline criterion (≤ 10 operations) is met by the large majority of runs but not by every run. Example (P3, seed 1, 6 events): two concurrent successful inserts and one erase, then three overlapping erases that all report success, which no single map can produce.
