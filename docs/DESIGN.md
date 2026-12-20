@@ -227,7 +227,7 @@ Witnesses start from the empty state. The first version (unrestricted ddmin) was
 
 ### 3.11 Command-line interface (`src/cli/main.cc`)
 
-Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed` and `--check-seconds` (default 300), for the toy targets `toy`, `toy-p1`, `toy-p2` and `toy-p3`, and for `slabhash`, `cuco-static-map` and `stdgpu-unordered-map` when their build options are on. Running it without arguments lists the targets of the build. It checks with `stop_at_first_failure`, and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`).
+Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed` and `--check-seconds` (default 300), for the toy targets `toy`, `toy-p1`, `toy-p2`, `toy-p3` and `toy-warp` (the correct table driven by the round-based kernel), and for `slabhash`, `cuco-static-map` and `stdgpu-unordered-map` when their build options are on. Running it without arguments lists the targets of the build. It checks with `stop_at_first_failure`, and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`).
 
 ```
 gpulin run    --target toy|toy-p1|toy-p2|toy-p3|slabhash|cuco|stdgpu|queue
@@ -293,3 +293,4 @@ Library targets are off by default and enabled one by one (ADR 0007):
 | 2026-12-19 | 3.8: early stop and wall-clock limit; 3.9: minimizer redesigned (ADR 0006); 3.10: visualizer specified as built; 3.11: driver saves witness and timeline |
 | 2026-12-19 | 3.4: round-based kernel built (`warp_workload.cuh`) with the `Worker` interface; adapters for SlabHash, cuCollections and stdgpu with their sizing choices; hypothesis H5 (stdgpu) added from source review; 3.11 and 4: library targets and build options (ADR 0007) |
 | 2026-12-19 | 3.10: timeline page sets a white background, so it stays readable in dark-mode viewers |
+| 2026-12-19 | 3.4: SlabHash adapter keeps the library context in device memory and uses it by pointer (the device-side copy called a host-only operator, the suspected cause of the malformed SlabHash histories in TEST_REPORT run 4); target `toy-warp` tests the round-based kernel alone |

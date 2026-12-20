@@ -91,3 +91,41 @@ Witness sizes for the 296 failing T3 runs at 64 threads and 8 keys (from `t3.log
 | Runs | 9 | 54 | 54 | 48 | 53 | 27 | 22 | 10 | 5 | 5 |
 
 282 of the 287 counted witnesses have 10 events or fewer; 5 have 12. The T3 timeline criterion (≤ 10 operations) is met by the large majority of runs but not by every run. Example (P3, seed 1, 6 events): two concurrent successful inserts and one erase, then three overlapping erases that all report success, which no single map can produce.
+
+## Run 4: library targets (kit 5)
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-19 |
+| GPU | Tesla T4, Google Colab |
+| Commit | `e4a61d7` |
+| Build | 52/52 unit tests passed; all three library targets built |
+
+| Test | Target | Result | Status |
+| --- | --- | --- | --- |
+| Smoke (65,536 threads × 16 ops, 8,192 keys) | `slabhash` | 1,048,576 of 1,048,576 events malformed | **Invalid**: recording fault, see below |
+| Smoke | `cuco-static-map` | 0 malformed, FAIL | Finding F1 |
+| Smoke | `stdgpu-unordered-map` | 0 malformed, PASS in 0.75 s | Pass |
+| T10 (1 thread, 2,048 ops, 64 keys, 10 runs) | `slabhash` | All events malformed | Invalid |
+| T10 | `cuco-static-map` | 10 of 10 FAIL; every witness is 2 events | Finding F1 (sequential) |
+| T10 | `stdgpu-unordered-map` | 0 of 10 FAIL | Pass |
+| T9 (100 runs each at 8, 64, 1,024 keys) | `slabhash` | No result (malformed) | Invalid |
+| T9 | `cuco-static-map` | 100%, 100%, 100% FAIL, 0 TIMEOUT | Finding F1 |
+| T9 | `stdgpu-unordered-map` | 0 FAIL, 0 TIMEOUT in all 300 runs (1 s, 2 s, 42 s) | Pass; not observed |
+| T11 H1, H2, H3 | `slabhash` | All events malformed | Not tested |
+| T11 H4 (1 thread, 4,096 ops, mix 40/20/40, 10 runs) | `cuco-static-map` | 10 of 10 FAIL, 2-event witnesses | Consistent with H4; see F1 |
+| T11 H5 (256 threads, 8 keys, mix 50/0/50, 100 runs) | `stdgpu-unordered-map` | 0 FAIL | Not observed in 100 runs |
+
+**SlabHash recording fault.** Every event differed from the plan and the history had a single key, which means the kernel's event buffer was never written, although the launch reported no CUDA error. The SlabHash adapter copied the library's device context inside the kernel; that copy constructor calls the allocator context's assignment operator, which is host-only, so the device code relied on undefined behaviour. This is the most likely cause, not yet a confirmed one. Kit 5.1 keeps one copy of the context in device memory and uses it by pointer, adds target `toy-warp` (the correct toy table driven by the round-based kernel) to test the kernel apart from any library, and prints the first malformed event. The SlabHash results above are void and must be rerun.
+
+**Finding F1: `cuco-static-map` reports two successful inserts of a key with no successful erase between them.** Example witness (H4, seed 1, key 3, one thread): `insert(3, 1097) -> ok` at 0–416 ns, then `insert(3, 1132) -> ok` at 50,752–51,584 ns. The map started without key 3, and the minimizer only removes operations that cannot change state, so no successful erase of key 3 lies between the two. A correct map returns false for the second insert. The failure occurs with a single thread, so it is sequential, not a race. It matches hypothesis H4 from the source review: insert claims the first empty or erased slot in the probe sequence and returns before reaching a later slot that already holds the key. cuCollections' own erase test (`tests/static_map/erase_test.cu` at `d3f8e61`) erases and re-inserts whole key sets and does not cover re-inserting a key that is still present after another key was erased.
+
+Status of F1: observed on the T4 in 321 of 321 saved witnesses. Before it is reported upstream: (1) confirm the adapter against the documented semantics of `insert` with an erased-key sentinel; (2) write a deterministic reproducer with a few hand-picked keys that share a probe sequence; (3) search the cuCollections issue tracker for an existing report.
+
+Witness sizes, all targets (10 most frequent sizes; every saved witness is from `cuco-static-map`):
+
+| Events in witness | 2 | 3 | 4 | 5 | 8 | 18 | 98 | 117 | 118 | 130 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Runs | 25 | 9 | 8 | 7 | 8 | 4 | 4 | 6 | 5 | 4 |
+
+The large witnesses (98 to 130 events) are most likely from the full-size T9 runs, which have no quiescent point near the failure ; this is the limit already noted for ADR 0006.

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "adapters/toy_map.cuh"
+#include "adapters/warp_wrapped.cuh"
 #include "run_adapter.cuh"
 #include "runner.h"
 #include "targets/library_targets.h"
@@ -19,7 +20,8 @@ namespace cuda {
 std::vector<std::string> MapTargets() {
   std::vector<std::string> names = {
       ToyMap<ToyVariant::kCorrect>::kName, ToyMap<ToyVariant::kP1>::kName,
-      ToyMap<ToyVariant::kP2>::kName, ToyMap<ToyVariant::kP3>::kName};
+      ToyMap<ToyVariant::kP2>::kName, ToyMap<ToyVariant::kP3>::kName,
+      WarpWrapped<ToyMap<ToyVariant::kCorrect>>::kName};
 #ifdef GPULIN_WITH_SLABHASH
   names.push_back(kSlabHashTarget);
 #endif
@@ -45,6 +47,10 @@ bool RunMapWorkload(const std::string& target, const WorkloadParams& params,
   }
   if (target == ToyMap<ToyVariant::kP3>::kName) {
     return RunAdapter<ToyMap<ToyVariant::kP3>>(params, history, error);
+  }
+  if (target == WarpWrapped<ToyMap<ToyVariant::kCorrect>>::kName) {
+    return RunAdapter<WarpWrapped<ToyMap<ToyVariant::kCorrect>>>(
+        params, history, error);
   }
 #ifdef GPULIN_WITH_SLABHASH
   if (target == kSlabHashTarget) return RunSlabHash(params, history, error);

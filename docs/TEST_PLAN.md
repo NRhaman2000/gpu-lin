@@ -51,3 +51,4 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | 2026-12-19 | U7 added for the specialized map search |
 | 2026-12-19 | U6 rewritten for the sound minimizer; U8 and U9 added; T3 timeline criterion restored |
 | 2026-12-19 | T9 configurations fixed; T11 covers H5; "rejected" reworded to "not observed", since a test that finds nothing does not disprove a hypothesis. Library runs use `colab/run_libraries.ipynb`, with a full-size smoke run per library first |
+| 2026-12-19 | Smoke step runs `toy-warp` first, so a fault in the round-based kernel is separated from a fault in a library adapter |

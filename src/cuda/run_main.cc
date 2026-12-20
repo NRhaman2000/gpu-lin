@@ -129,6 +129,21 @@ uint64_t CountMalformed(const History& history, const WorkloadParams& params) {
           p.op == OpType::kInsert ? e.arg == p.value : e.arg == 0;
       if (e.end_ns < e.start_ns || e.thread_id != thread || e.op != p.op ||
           e.key != p.key || !arg_ok || e.reserved != 0 || e.ret_ok > 1) {
+        // Show the first one: whether it is all zeros (never written) or
+        // close to the plan narrows down where the recording went wrong.
+        if (bad == 0) {
+          std::fprintf(
+              stderr,
+              "first malformed: thread %" PRIu64 " op %" PRIu64
+              ": recorded thread %u op %u key %" PRIu64 " arg %" PRIu64
+              " [%" PRIu64 ", %" PRIu64 "] ok %u; planned op %u key %" PRIu64
+              "\n",
+              thread, i, e.thread_id, static_cast<unsigned>(e.op),
+              static_cast<uint64_t>(e.key), static_cast<uint64_t>(e.arg),
+              static_cast<uint64_t>(e.start_ns),
+              static_cast<uint64_t>(e.end_ns), static_cast<unsigned>(e.ret_ok),
+              static_cast<unsigned>(p.op), static_cast<uint64_t>(p.key));
+        }
         ++bad;
       }
     }

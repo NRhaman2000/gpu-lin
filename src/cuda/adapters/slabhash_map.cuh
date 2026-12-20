@@ -61,11 +61,14 @@ class SlabHashMap {
 
   /// Per-thread handle used by the round-based kernel. Holds the warp's
   /// allocator state, which must live for the whole kernel.
+  ///
+  /// The library context is used through a pointer to device memory and is
+  /// never copied on the device: its copy constructor calls the allocator
+  /// context's host-only assignment operator.
   class Worker {
    public:
-    __device__ explicit Worker(const Context& context)
-        : context_(const_cast<Context&>(context)),
-          allocator_(context_.getAllocatorContext()) {
+    __device__ explicit Worker(Context* context)
+        : context_(context), allocator_(context->getAllocatorContext()) {
       uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
       lane_ = threadIdx.x & 0x1Fu;
       allocator_.initAllocator(tid, lane_);
@@ -74,17 +77,17 @@ class SlabHashMap {
     /// Warp-wide. Inserts `key` for active lanes if it is absent.
     __device__ bool Insert(bool active, uint32_t key, uint32_t value) {
       bool pending = active;
-      const uint32_t bucket = active ? context_.computeBucket(key) : 0;
-      return context_.insertPairUnique(pending, lane_, key, value, bucket,
-                                       allocator_);
+      const uint32_t bucket = active ? context_->computeBucket(key) : 0;
+      return context_->insertPairUnique(pending, lane_, key, value, bucket,
+                                        allocator_);
     }
 
     /// Warp-wide. Looks up `key` for active lanes.
     __device__ bool Find(bool active, uint32_t key, uint32_t* value) {
       bool pending = active;
-      const uint32_t bucket = active ? context_.computeBucket(key) : 0;
+      const uint32_t bucket = active ? context_->computeBucket(key) : 0;
       uint32_t result = SEARCH_NOT_FOUND;
-      context_.searchKey(pending, lane_, key, result, bucket);
+      context_->searchKey(pending, lane_, key, result, bucket);
       if (result == SEARCH_NOT_FOUND) return false;
       *value = result;
       return true;
@@ -93,12 +96,12 @@ class SlabHashMap {
     /// Warp-wide. Removes `key` for active lanes.
     __device__ bool Erase(bool active, uint32_t key) {
       bool pending = active;
-      const uint32_t bucket = active ? context_.computeBucket(key) : 0;
-      return context_.deleteKey(pending, lane_, key, bucket);
+      const uint32_t bucket = active ? context_->computeBucket(key) : 0;
+      return context_->deleteKey(pending, lane_, key, bucket);
     }
 
    private:
-    Context context_;
+    Context* context_;
     AllocatorContextT allocator_;
     uint32_t lane_ = 0;
   };
@@ -106,17 +109,12 @@ class SlabHashMap {
   /// Trivially copyable handle passed to kernels by value.
   class DeviceView {
    public:
-    explicit DeviceView(const Context& context)
-        : context_(const_cast<Context&>(context)) {}
-    // The library's context declares only a non-const copy constructor.
-    // Copying does not modify the source, so the cast is safe.
-    __host__ __device__ DeviceView(const DeviceView& other)
-        : context_(const_cast<Context&>(other.context_)) {}
+    explicit DeviceView(Context* context) : context_(context) {}
 
     __device__ Worker MakeWorker() const { return Worker(context_); }
 
    private:
-    Context context_;
+    Context* context_;  // Device memory, filled by Create()
   };
 
   /// Allocates a table sized for `capacity / 4` keys (the runner passes four
@@ -146,14 +144,28 @@ class SlabHashMap {
     uint32_t hash_x = rng() % Context::PRIME_DIVISOR_;
     if (hash_x < 1) hash_x = 1;
     const uint32_t hash_y = rng() % Context::PRIME_DIVISOR_;
-    map.context_.initParameters(map.num_buckets_, hash_x, hash_y, map.table_,
-                                map.allocator_->getContextPtr());
+    Context context;
+    context.initParameters(map.num_buckets_, hash_x, hash_y, map.table_,
+                           map.allocator_->getContextPtr());
+    // The context is plain data; the library itself passes it to kernels by
+    // value. One bitwise copy in device memory serves every thread.
+    *error = cudaMalloc(&map.device_context_, sizeof(Context));
+    if (*error == cudaSuccess) {
+      *error = cudaMemcpy(map.device_context_, &context, sizeof(Context),
+                          cudaMemcpyHostToDevice);
+    }
+    if (*error != cudaSuccess) {
+      map.Destroy();
+      return SlabHashMap();
+    }
     return map;
   }
 
-  DeviceView View() { return DeviceView(context_); }
+  DeviceView View() { return DeviceView(device_context_); }
 
   void Destroy() {
+    if (device_context_ != nullptr) cudaFree(device_context_);
+    device_context_ = nullptr;
     if (table_ != nullptr) cudaFree(table_);
     table_ = nullptr;
     delete allocator_;
@@ -161,7 +173,7 @@ class SlabHashMap {
   }
 
  private:
-  Context context_;
+  Context* device_context_ = nullptr;
   DynamicAllocatorT* allocator_ = nullptr;
   int8_t* table_ = nullptr;
   uint32_t num_buckets_ = 0;
