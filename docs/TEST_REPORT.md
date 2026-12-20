@@ -129,3 +129,51 @@ Witness sizes, all targets (10 most frequent sizes; every saved witness is from 
 | Runs | 25 | 9 | 8 | 7 | 8 | 4 | 4 | 6 | 5 | 4 |
 
 The large witnesses (98 to 130 events) are most likely from the full-size T9 runs, which have no quiescent point near the failure ; this is the limit already noted for ADR 0006.
+
+## Run 5: library targets after the SlabHash adapter fix (kit 5.1)
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-20 |
+| GPU | Tesla T4, Google Colab (CUDA 13.0, driver 580.82.07) |
+| Commit | `0cbbde9` |
+| Build | 52/52 unit tests passed; all library targets built |
+
+| Test | Target | Result |
+| --- | --- | --- |
+| Smoke (65,536 threads × 16 ops, 8,192 keys) | `toy-warp` | 0 malformed, PASS in 0.58 s: the round-based kernel records correctly |
+| Smoke | `slabhash` | 0 malformed, FAIL |
+| Smoke | `cuco-static-map` | 0 malformed, FAIL |
+| Smoke | `stdgpu-unordered-map` | 0 malformed, PASS |
+| T10 (1 thread, 2,048 ops, 64 keys, 10 runs) | `slabhash` | 10 of 10 FAIL, every witness 2 events |
+| T10 | `cuco-static-map` | 10 of 10 FAIL, every witness 2 events (same as run 4) |
+| T10 | `stdgpu-unordered-map` | 0 of 10 FAIL |
+
+T9, 100 runs per cell, 0 TIMEOUT anywhere:
+
+| Target | 8 keys (256 threads) | 64 keys (2,048 threads) | 1,024 keys (65,536 threads) |
+| --- | --- | --- | --- |
+| `slabhash` | 19 FAIL | 100 FAIL | 100 FAIL |
+| `cuco-static-map` | 100 FAIL | 100 FAIL | 100 FAIL |
+| `stdgpu-unordered-map` | 0 FAIL | 0 FAIL | 0 FAIL |
+
+T11:
+
+| Hypothesis | Workload | Result | Status |
+| --- | --- | --- | --- |
+| H1 (SlabHash, sequential duplicate) | 1 thread, 4,096 ops, 64 keys, mix 40/20/40, 10 runs | 10 of 10 FAIL, 2-event witnesses | Consistent with H1 (finding F2) |
+| H2, H3 (SlabHash, lost key, torn read) | 256 threads, 8 keys, mix 30/40/30, 100 runs | FAILs; every witness printed shows duplicate successful inserts, none a lost key or a torn value | H2, H3 not observed; new finding F3 |
+| H4 (cuco, sequential duplicate) | 1 thread, 4,096 ops, 64 keys, mix 40/20/40, 10 runs | 10 of 10 FAIL, 2-event witnesses | Consistent with H4 (finding F1) |
+| H5 (stdgpu, concurrent duplicate) | 256 threads, 8 keys, mix 50/0/50, 100 runs | 0 FAIL | Not observed |
+
+The SlabHash recording fault of run 4 is resolved: `toy-warp` and `slabhash` both record 0 malformed events, so the cause was the adapter's device-side copy of the library context, as suspected.
+
+**Finding F2: SlabHash inserts a key twice with one thread.** Example (H1, seed 1, key 3): `insert(3, 2713) -> ok`, then `insert(3, 2790) -> ok` with no successful erase of key 3 between. At 64 keys the adapter uses 3 buckets, so buckets chain a second slab. This matches H1: `insertPairUnique` checks for the key only within the slab it is reading and claims an empty slot there, so a slot freed by a delete in the first slab takes a key that already lives in the second.
+
+**Finding F3: SlabHash inserts a key twice under concurrency, without chained slabs.** At 8 keys the adapter uses a single bucket, whose base slab holds all 8 keys, so H1 cannot occur; yet 19 of 100 T9 runs and the H2/H3 runs fail. Example witness (5 events): `insert(672)` and `insert(16)` overlap and both return ok, a find returns 16, then two erases both return ok. One map cannot hold one key twice, so the two inserts must have stored the key in two slots, and the two erases removed one copy each. Likely mechanism: the warp checks a snapshot of the slab for the key and then claims the first empty slot with a CAS on that slot only; two warps whose snapshots differ (one taken after a delete freed an earlier slot) claim different slots for the same key. This is a hypothesis about the mechanism; the witness proves only the symptom.
+
+**F1 (cuCollections)** reproduces unchanged from run 4.
+
+**stdgpu**: no failure in any test in runs 4 and 5 (about 820 runs, including 200 targeted at H5). This is "not observed", not a proof of correctness.
+
+Next steps before any report upstream: deterministic reproducers for F1 and F2 (a handful of hand-chosen keys, one thread), a re-read of each library's documentation for the insert-after-erase case, and a search of each issue tracker for existing reports.
