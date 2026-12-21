@@ -37,6 +37,7 @@ gpu-lin/
 │       ├── adapters/          # One header per target (toy, SlabHash, cuco, stdgpu)
 │       └── targets/           # One translation unit per library (ADR 0007)
 ├── tools/porcupine/           # Go reference checker harness
+├── repro/                    # Standalone reproducers for library findings (public API only)
 ├── tests/                     # GoogleTest unit tests (CPU) and GPU smoke tests
 ├── docs/                      # REQUIREMENTS, DESIGN, TEST_PLAN, adr/
 └── spikes/                    # Throwaway experiments (timer characterization)
@@ -294,3 +295,4 @@ Library targets are off by default and enabled one by one (ADR 0007):
 | 2026-12-19 | 3.4: round-based kernel built (`warp_workload.cuh`) with the `Worker` interface; adapters for SlabHash, cuCollections and stdgpu with their sizing choices; hypothesis H5 (stdgpu) added from source review; 3.11 and 4: library targets and build options (ADR 0007) |
 | 2026-12-19 | 3.10: timeline page sets a white background, so it stays readable in dark-mode viewers |
 | 2026-12-19 | 3.4: SlabHash adapter keeps the library context in device memory and uses it by pointer (the device-side copy called a host-only operator, the suspected cause of the malformed SlabHash histories in TEST_REPORT run 4); target `toy-warp` tests the round-based kernel alone |
+| 2026-12-20 | 2: `repro/` added for standalone reproducers of findings |
