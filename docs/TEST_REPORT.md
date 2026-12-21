@@ -177,3 +177,32 @@ The SlabHash recording fault of run 4 is resolved: `toy-warp` and `slabhash` bot
 **stdgpu**: no failure in any test in runs 4 and 5 (about 820 runs, including 200 targeted at H5). This is "not observed", not a proof of correctness.
 
 Next steps before any report upstream: deterministic reproducers for F1 and F2 (a handful of hand-chosen keys, one thread), a re-read of each library's documentation for the insert-after-erase case, and a search of each issue tracker for existing reports.
+
+## Run 6: deterministic reproducers (T12)
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-21 |
+| GPU | Tesla T4, Google Colab (CUDA 13.0, driver 580.82.07) |
+| Commit | `29d8ca6` |
+| Build | nvcc 13.0.88; both reproducers built against the pinned library sources |
+
+| Reproducer | Result, 3 of 3 runs identical | Status |
+| --- | --- | --- |
+| `repro/slabhash_f2.cu` | After keys 0..14 fill the base slab, 15 goes to a second slab, and 0 is deleted, re-inserting 15 leaves `count(15) = 2` (expected 1) | Pass: F2 reproduced |
+| `repro/cuco_f1.cu`, `linear_probing<1>` | K = 3: second insert returns 1 (expected 0); `size() = 2` (expected 1); after `erase(K)`, `contains(K) = 1` (expected 0) | Pass: F1 reproduced |
+| `repro/cuco_f1.cu`, `linear_probing<4>` (library default) | K = 8: same three results | Pass: F1 reproduced with the default probing scheme |
+
+F1 and F2 are now shown without GPU-Lin, with one thread, through each library's public host API. For cuCollections, step 6 contradicts the documented postcondition of `erase` (`contains(k) == false`). F3 (SlabHash, concurrent duplicate insert without chained slabs) has no standalone reproducer yet. None of the findings has been reported upstream; the issue trackers have not yet been searched for existing reports.
+
+### F1 is a known, open issue
+
+F1 is [cuCollections issue #606](https://github.com/NVIDIA/cuCollections/issues/606), "repeated keys in static_map after a sequence of insertions and deletions", opened 2024-10-02 and still open, labelled `P1: Should have`. The maintainers confirmed the mechanism (insert reclaims a tombstone without checking for the key further along) and the consequence seen in step 6 (after erase, a lookup still finds the key). Fix [PR #659](https://github.com/NVIDIA/cuCollections/pull/659) is open and unmerged; the issue also links later erase work in CCCL ([cccl#13067](https://github.com/NVIDIA/cccl/pull/13067)). GPU-Lin found it independently, with no knowledge of the issue, from a random workload and its sequential model alone. The issue has no reproduction program; `repro/cuco_f1.cu` would add one, plus confirmation at `d3f8e61` with the default probing scheme.
+
+### F2 and F3 are known, open issues
+
+- **F2** is [SlabHash issue #17](https://github.com/owensgroup/SlabHash/issues/17), "insertPairUnique after deletion", opened 2020-03-10 by a maintainer and labelled `bug`; still open, no fix and no reproducer. `repro/slabhash_f2.cu` reproduces it at `eec7135`.
+- **F3** is [SlabHash issue #27](https://github.com/owensgroup/SlabHash/issues/27), "Race condition on InsertPairUnique can result in duplicates of the same key", opened 2024-05-31; still open, no replies. It describes the mechanism proposed above for F3 (an interleaved delete makes two inserting warps choose different empty slots). The issue reasons from the code and reports no observation on hardware; GPU-Lin observed the symptom on a Tesla T4 in 19 of 100 runs at 8 keys (256 threads), where no slab chain exists.
+- [SlabHash issue #23](https://github.com/owensgroup/SlabHash/issues/23) (weak loads racing with `atomicCAS`) concerns the memory model, not a visible wrong result; no GPU-Lin witness corresponds to it.
+
+**Summary of findings.** All three findings are previously reported bugs that remain open: cuCollections #606, SlabHash #17 and SlabHash #27. GPU-Lin found each of them from random workloads and a sequential map specification, without knowledge of the reports. stdgpu showed no failure in about 820 runs.
