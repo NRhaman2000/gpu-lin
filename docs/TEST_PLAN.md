@@ -33,7 +33,7 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | T9 | Campaign | SlabHash, cuCollections and stdgpu: 100 runs each at key ranges 8, 64 and 1,024 (256, 2,048 and 65,536 threads, 16 operations each, so 512 to 1,024 operations per key) | Histories, operations and verdicts reported; any FAIL minimized and saved |
 | T10 | Triage | Each library target with `--threads 1`, 10 runs | Any FAIL is a sequential bug, reported separately from concurrency bugs |
 | T11 | Hypotheses H1 to H5 (DESIGN 3.4) | Targeted workloads for each hypothesis, including a single-threaded scenario for H1 and H4 | Each hypothesis confirmed with a minimized history, or not observed with the run count |
-| T12 | Reproducers | `repro/*.cu` built against the pinned libraries, each run three times (`colab/run_repro.ipynb`) | Same RESULT and printed values on every run; each program uses only the library's public API |
+| T12 | Reproducers | `repro/*.cu` built against the pinned libraries, each run three times (`colab/run_repro.ipynb`) | Sequential reproducers: same RESULT and printed values on every run, public host API only. Race reproducer (`slabhash_f3.cu`): rate reported over 3 runs of 81,920 races |
 
 ## Planted bugs
 
@@ -54,3 +54,4 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | 2026-12-19 | T9 configurations fixed; T11 covers H5; "rejected" reworded to "not observed", since a test that finds nothing does not disprove a hypothesis. Library runs use `colab/run_libraries.ipynb`, with a full-size smoke run per library first |
 | 2026-12-19 | Smoke step runs `toy-warp` first, so a fault in the round-based kernel is separated from a fault in a library adapter |
 | 2026-12-20 | T12 added: deterministic reproducers for findings F1 and F2 |
+| 2026-12-21 | T12 covers the race reproducer for F3, judged by rate |
