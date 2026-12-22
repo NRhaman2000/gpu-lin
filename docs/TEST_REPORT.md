@@ -206,3 +206,21 @@ F1 is [cuCollections issue #606](https://github.com/NVIDIA/cuCollections/issues/
 - [SlabHash issue #23](https://github.com/owensgroup/SlabHash/issues/23) (weak loads racing with `atomicCAS`) concerns the memory model, not a visible wrong result; no GPU-Lin witness corresponds to it.
 
 **Summary of findings.** All three findings are previously reported bugs that remain open: cuCollections #606, SlabHash #17 and SlabHash #27. GPU-Lin found each of them from random workloads and a sequential map specification, without knowledge of the reports. stdgpu showed no failure in about 820 runs.
+
+## Run 7: hardware reproducer for SlabHash #27 (F3)
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-22 |
+| GPU | Tesla T4, Google Colab (CUDA 13.0, driver 580.82.07) |
+| Commit | `799b5b9` |
+| Program | `repro/slabhash_f3.cu`, 20 rounds × 4,096 buckets per run |
+
+| Run | Races with both inserts of B returning true | Confirmed by `count(B) == 2` |
+| --- | --- | --- |
+| 1 | 418 of 81,920 (0.510%) | 418 |
+| 2 | 203 of 81,920 (0.248%) | 203 |
+| 3 | 202 of 81,920 (0.247%) | 202 |
+| Total | 823 of 245,760 (0.335%) | 823 |
+
+Every run reproduced the scenario of SlabHash #27 on hardware, and every counted race left key B stored twice. The rate varies between runs, as expected for a timing-dependent race. `slabhash_f2.cu` and `cuco_f1.cu` reproduced again, unchanged, on the same session.
