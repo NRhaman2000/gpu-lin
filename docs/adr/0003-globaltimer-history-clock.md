@@ -1,6 +1,6 @@
 # ADR 0003: `%globaltimer` is the history clock, with strict ordering
 
-Status: Accepted · Date: YYYY-MM-DD
+Status: Accepted · Date: 2026-12-16
 
 ## Context
 

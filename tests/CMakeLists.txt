@@ -17,8 +17,9 @@ add_executable(gpulin_tests
   history_io_test.cc
   workload_plan_test.cc
   visualize_test.cc
+  cli_test.cc
 )
-target_link_libraries(gpulin_tests PRIVATE gpulin::core GTest::gtest_main)
+target_link_libraries(gpulin_tests PRIVATE gpulin_cli GTest::gtest_main)
 target_compile_options(gpulin_tests PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Werror>)
 

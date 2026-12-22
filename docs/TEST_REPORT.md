@@ -11,7 +11,7 @@ Results for the tests in [TEST_PLAN.md](TEST_PLAN.md). Each entry gives the buil
 | Commit | `7ef174f` |
 | Build | `-DGPULIN_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75`; 39/39 unit tests passed |
 
-All runs used `gpulin_run` with the default operation mix (40% insert, 40% find, 20% erase).
+All runs used `gpulin_run` (now `gpulin run`, with the same flags) with the default operation mix (40% insert, 40% find, 20% erase).
 
 ## Results
 

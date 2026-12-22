@@ -1,6 +1,6 @@
 # ADR 0001: The checker runs on the CPU
 
-Status: Accepted · Date: YYYY-MM-DD
+Status: Accepted · Date: 2026-12-16
 
 ## Context
 

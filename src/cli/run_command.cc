@@ -1,42 +1,29 @@
 // SPDX-License-Identifier: MIT
 //
-// run_main.cc - gpulin_run: runs a GPU map workload, checks every history and
-// saves the failing ones.
-//
-// Usage:
-//   gpulin_run --target NAME [--threads N] [--ops N] [--keys N]
-//              [--mix I/F/E] [--delay NS] [--seed N] [--runs N]
-//              [--fixed-seed] [--out DIR] [--check-seconds S]
-//
-// Exit status: 0 if every run passed, 2 if any run failed, 1 on error.
+// run_command.cc - `gpulin run`: runs a GPU map workload, checks every
+// history and saves the failing ones. Built only with CUDA (GPULIN_HAVE_CUDA).
 
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
 
+#include "cli.h"
 #include "gpulin/checker.h"
 #include "gpulin/event.h"
 #include "gpulin/history_io.h"
 #include "gpulin/minimize.h"
-#include "gpulin/visualize.h"
 #include "gpulin/workload_plan.h"
 #include "runner.h"
+#include "util.h"
 
+namespace gpulin {
+namespace cli {
 namespace {
 
-using gpulin::CheckResult;
-using gpulin::Event;
-using gpulin::History;
-using gpulin::OpType;
-using gpulin::Verdict;
-using gpulin::WorkloadParams;
-
-struct Options {
+struct RunOptions {
   std::string target;
   WorkloadParams params;
   uint64_t runs = 1;
@@ -45,47 +32,32 @@ struct Options {
   uint64_t check_seconds = 300;
 };
 
-void PrintUsage() {
-  std::fprintf(
-      stderr,
-      "usage: gpulin_run --target NAME [--threads N] [--ops N] "
-      "[--keys N]\n"
-      "                  [--mix I/F/E] [--delay NS] [--seed N] "
-      "[--runs N]\n"
-      "                  [--fixed-seed] [--out DIR] [--check-seconds S]\n"
-      "targets:");
-  for (const std::string& t : gpulin::cuda::MapTargets()) {
+void PrintTargets() {
+  std::fprintf(stderr, "targets:");
+  for (const std::string& t : cuda::MapTargets()) {
     std::fprintf(stderr, " %s", t.c_str());
   }
   std::fprintf(stderr, "\n");
 }
 
-bool ParseUint(const char* text, uint64_t* value) {
-  char* end = nullptr;
-  const unsigned long long v = std::strtoull(text, &end, 10);
-  if (end == text || *end != '\0') return false;
-  *value = v;
-  return true;
-}
-
-bool ParseMix(const char* text, gpulin::OpMix* mix) {
+bool ParseMix(const std::string& text, OpMix* mix) {
   unsigned i = 0, f = 0, e = 0;
-  if (std::sscanf(text, "%u/%u/%u", &i, &f, &e) != 3) return false;
+  if (std::sscanf(text.c_str(), "%u/%u/%u", &i, &f, &e) != 3) return false;
   mix->insert_pct = i;
   mix->find_pct = f;
   mix->erase_pct = e;
   return true;
 }
 
-bool ParseArgs(int argc, char** argv, Options* opt) {
-  for (int i = 1; i < argc; ++i) {
-    const std::string flag = argv[i];
+bool ParseRunArgs(const std::vector<std::string>& args, RunOptions* opt) {
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string& flag = args[i];
     if (flag == "--fixed-seed") {
       opt->fixed_seed = true;
       continue;
     }
-    if (i + 1 >= argc) return false;
-    const char* value = argv[++i];
+    if (i + 1 >= args.size()) return false;
+    const std::string& value = args[++i];
     bool ok = true;
     if (flag == "--target") {
       opt->target = value;
@@ -124,7 +96,7 @@ uint64_t CountMalformed(const History& history, const WorkloadParams& params) {
   for (uint64_t thread = 0; thread < params.threads; ++thread) {
     for (uint64_t i = 0; i < params.ops_per_thread; ++i) {
       const Event& e = history.events[thread * params.ops_per_thread + i];
-      const gpulin::PlannedOp p = gpulin::PlanOperation(params, thread, i);
+      const PlannedOp p = PlanOperation(params, thread, i);
       const bool arg_ok =
           p.op == OpType::kInsert ? e.arg == p.value : e.arg == 0;
       if (e.end_ns < e.start_ns || e.thread_id != thread || e.op != p.op ||
@@ -153,91 +125,44 @@ uint64_t CountMalformed(const History& history, const WorkloadParams& params) {
 
 /// Check settings for runs: the verdict only needs one failing key, so the
 /// check stops at the first one; a wall-clock limit bounds the rest.
-gpulin::CheckOptions RunCheckOptions(const Options& opt) {
-  gpulin::CheckOptions options;
+CheckOptions RunCheckOptions(const RunOptions& opt) {
+  CheckOptions options;
   options.stop_at_first_failure = true;
   options.max_seconds = static_cast<double>(opt.check_seconds);
   return options;
 }
 
-const char* OpName(OpType op) {
-  switch (op) {
-    case OpType::kInsert:
-      return "insert";
-    case OpType::kFind:
-      return "find";
-    case OpType::kErase:
-      return "erase";
-    case OpType::kEnqueue:
-      return "enqueue";
-    default:
-      return "dequeue";
-  }
-}
-
-/// Prints events with times relative to the earliest call.
-void PrintEvents(const std::vector<Event>& events) {
-  uint64_t t0 = UINT64_MAX;
-  for (const Event& e : events) t0 = e.start_ns < t0 ? e.start_ns : t0;
-  for (const Event& e : events) {
-    std::printf("    thread %-6u [%7" PRIu64 ", %7" PRIu64 "] ns  %-6s",
-                e.thread_id, e.start_ns - t0, e.end_ns - t0, OpName(e.op));
-    if (e.op == OpType::kInsert) std::printf(" value %-8" PRIu64, e.arg);
-    std::printf(" -> %s", e.ret_ok ? "ok" : "no");
-    if (e.op == OpType::kFind && e.ret_ok) {
-      std::printf(" (value %" PRIu64 ")", e.ret_value);
-    }
-    std::printf("\n");
-  }
-}
-
-const char* VerdictName(Verdict v) {
-  switch (v) {
-    case Verdict::kPass:
-      return "PASS";
-    case Verdict::kFail:
-      return "FAIL";
-    default:
-      return "TIMEOUT";
-  }
-}
-
 /// Saves a failing history, re-reads it and confirms the verdict offline
-/// (TEST_PLAN T5).
-bool SaveFailure(const Options& opt, const History& history,
+/// (TEST_PLAN T5), then saves a witness for the first failing key.
+bool SaveFailure(const RunOptions& opt, const History& history,
                  const CheckResult& result) {
   std::error_code ec;
   std::filesystem::create_directories(opt.out_dir, ec);
   const std::string stem = opt.out_dir + "/" + opt.target + "-seed" +
                            std::to_string(history.config.seed);
   std::string error;
-  if (!gpulin::WriteHistory(stem + ".bin", history, &error)) {
-    std::fprintf(stderr, "error: %s\n", error.c_str());
-    return false;
-  }
   History reread;
-  if (!gpulin::ReadHistory(stem + ".bin", &reread, &error)) {
+  if (!WriteHistory(stem + ".bin", history, &error) ||
+      !ReadHistory(stem + ".bin", &reread, &error)) {
     std::fprintf(stderr, "error: %s\n", error.c_str());
     return false;
   }
   std::printf("  saved %s.bin (re-check: %s)\n", stem.c_str(),
-              VerdictName(gpulin::Check(reread, RunCheckOptions(opt)).verdict));
+              VerdictName(Check(reread, RunCheckOptions(opt)).verdict));
 
-  for (const gpulin::PartitionResult& part : result.failures) {
+  for (const PartitionResult& part : result.failures) {
     if (part.verdict != Verdict::kFail) continue;
     std::printf("  failing key %" PRIu64 ": %zu events\n", part.key.value_or(0),
                 part.events.size());
-    History witness = history;
-    witness.events = gpulin::Minimize(part.events, history.config.kind);
+    const std::vector<Event> witness =
+        Minimize(part.events, history.config.kind);
     std::printf("  witness: %zu events (starts with the key absent)\n",
-                witness.events.size());
-    if (witness.events.size() <= 12) PrintEvents(witness.events);
-    if (!gpulin::WriteHistory(stem + "-min.bin", witness, &error) ||
-        !gpulin::WriteTimelineHtml(
-            stem + "-min.html", witness.events,
-            opt.target + " seed " + std::to_string(history.config.seed) +
-                ": failing key " + std::to_string(part.key.value_or(0)),
-            &error)) {
+                witness.size());
+    if (witness.size() <= 12) PrintEvents(witness);
+    const std::string title =
+        opt.target + " seed " + std::to_string(history.config.seed) +
+        ": failing key " + std::to_string(part.key.value_or(0));
+    if (!WriteWitness(stem + "-min", history, witness, title, &error)) {
       std::fprintf(stderr, "error: %s\n", error.c_str());
       return false;
     }
@@ -250,11 +175,17 @@ bool SaveFailure(const Options& opt, const History& history,
 
 }  // namespace
 
-int main(int argc, char** argv) {
-  Options opt;
-  if (!ParseArgs(argc, argv, &opt)) {
-    PrintUsage();
-    return 1;
+int RunCommand(const std::vector<std::string>& args) {
+  RunOptions opt;
+  if (!ParseRunArgs(args, &opt)) {
+    std::fprintf(stderr,
+                 "usage: gpulin run --target NAME [--threads N] [--ops N] "
+                 "[--keys N] [--mix I/F/E]\n"
+                 "                  [--delay NS] [--seed N] [--runs N] "
+                 "[--fixed-seed] [--out DIR]\n"
+                 "                  [--check-seconds S]\n");
+    PrintTargets();
+    return kExitError;
   }
 
   uint64_t failures = 0;
@@ -265,12 +196,12 @@ int main(int argc, char** argv) {
 
     History history;
     std::string error;
-    if (!gpulin::cuda::RunMapWorkload(opt.target, params, &history, &error)) {
+    if (!cuda::RunMapWorkload(opt.target, params, &history, &error)) {
       std::fprintf(stderr, "error: %s\n", error.c_str());
-      return 1;
+      return kExitError;
     }
     const uint64_t malformed = CountMalformed(history, params);
-    const CheckResult result = gpulin::Check(history, RunCheckOptions(opt));
+    const CheckResult result = Check(history, RunCheckOptions(opt));
     std::printf("run %3" PRIu64 "  seed %-6" PRIu64
                 " events %-8zu "
                 "malformed %-3" PRIu64 " keys %-5zu %-7s %.2fs\n",
@@ -278,12 +209,12 @@ int main(int argc, char** argv) {
                 result.partitions, VerdictName(result.verdict), result.seconds);
     if (malformed != 0) {
       std::fprintf(stderr, "error: %" PRIu64 " malformed events\n", malformed);
-      return 1;
+      return kExitError;
     }
     if (result.verdict == Verdict::kTimeout) ++timeouts;
     if (result.verdict == Verdict::kFail) {
       ++failures;
-      if (!SaveFailure(opt, history, result)) return 1;
+      if (!SaveFailure(opt, history, result)) return kExitError;
     }
   }
 
@@ -293,5 +224,9 @@ int main(int argc, char** argv) {
       opt.target.c_str(), opt.runs, failures,
       100.0 * static_cast<double>(failures) / static_cast<double>(opt.runs),
       timeouts);
-  return failures != 0 ? 2 : 0;
+  if (failures != 0) return kExitFail;
+  return timeouts != 0 ? kExitTimeout : kExitPass;
 }
+
+}  // namespace cli
+}  // namespace gpulin

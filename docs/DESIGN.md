@@ -1,6 +1,6 @@
 # GPU-Lin design
 
-Status: Draft · Last updated: YYYY-MM-DD · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
+Status: Baselined · Last updated: 2026-12-22 · Implements: [REQUIREMENTS.md](REQUIREMENTS.md)
 
 ## 1. Overview
 
@@ -36,7 +36,7 @@ gpu-lin/
 │   └── cuda/                  # GPU: recorder, workload kernels, adapters
 │       ├── adapters/          # One header per target (toy, SlabHash, cuco, stdgpu)
 │       └── targets/           # One translation unit per library (ADR 0007)
-├── tools/porcupine/           # Go reference checker harness
+├── tools/porcupine/           # Go reference checker harness (planned, T1)
 ├── repro/                    # Standalone reproducers for library findings (public API only)
 ├── tests/                     # GoogleTest unit tests (CPU) and GPU smoke tests
 ├── docs/                      # REQUIREMENTS, DESIGN, TEST_PLAN, adr/
@@ -67,7 +67,7 @@ All operations complete before the kernel returns, so histories contain no pendi
 
 Each thread owns the slot range `[tid * ops_per_thread, (tid + 1) * ops_per_thread)` of a preallocated device buffer and writes its events there with plain stores. The recorder uses no atomics, so it adds no contention beyond the target's own. The timer is read with `asm volatile("mov.u64 %0, %%globaltimer;" ::: "memory")`. See [ADR 0002](adr/0002-per-thread-recording-slots.md) and [ADR 0003](adr/0003-globaltimer-history-clock.md).
 
-### 3.3 Workload kernel (`src/cuda/workload.cu`)
+### 3.3 Workload kernel (`src/cuda/workload.cuh`)
 
 A kernel templated on the adapter type. Thread `tid` seeds a SplitMix64 generator with `mix(seed, tid)` and draws, per operation, an op type from the configured mix, a key uniform in `[0, key_range)` and, if enabled, a `__nanosleep` delay in `[0, max_delay_ns]`.
 
@@ -226,20 +226,25 @@ Witnesses start from the empty state. The first version (unrestricted ddmin) was
 
 `WriteTimelineHtml` writes one self-contained HTML file with inline SVG and no external dependencies: one row per thread, one bar per operation from `start_ns` to `end_ns`, labelled with the call and result (also as a hover title), followed by a table of the events in start order. It is meant for witnesses and rejects histories above 5,000 events.
 
-### 3.11 Command-line interface (`src/cli/main.cc`)
+### 3.11 Command-line interface (`src/cli/`)
 
-Until the CLI exists, the interim driver `gpulin_run` (`src/cuda/run_main.cc`) provides `run` with the same flags plus `--fixed-seed` and `--check-seconds` (default 300), for the toy targets `toy`, `toy-p1`, `toy-p2`, `toy-p3` and `toy-warp` (the correct table driven by the round-based kernel), and for `slabhash`, `cuco-static-map` and `stdgpu-unordered-map` when their build options are on. Running it without arguments lists the targets of the build. It checks with `stop_at_first_failure`, and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`).
+One tool, `gpulin`, with four commands. The commands live in the library `gpulin_cli` (`src/cli/cli.h`) and `main.cc` only forwards its arguments, so the unit tests (U10) run them in-process. `run` is compiled in only when the GPU side is built (`GPULIN_HAVE_CUDA`); the other three work on saved files and build on any platform.
 
 ```
-gpulin run    --target toy|toy-p1|toy-p2|toy-p3|slabhash|cuco|stdgpu|queue
-              [--threads N] [--ops N] [--keys N] [--mix I/F/E] [--delay NS] [--seed N]
-              [--runs N] [--out DIR]
-gpulin check  HISTORY.bin [--jobs N]
+gpulin run    --target NAME [--threads N] [--ops N] [--keys N] [--mix I/F/E]
+              [--delay NS] [--seed N] [--runs N] [--fixed-seed] [--out DIR]
+              [--check-seconds S]
+gpulin check  HISTORY.bin [--jobs N] [--seconds S] [--first] [--witness PREFIX]
+gpulin view   HISTORY.bin --html OUT.html [--key K]
 gpulin export HISTORY.bin --json OUT.json
-gpulin view   HISTORY.bin --html OUT.html
 ```
 
-Exit status: 0 = all PASS, 2 = at least one FAIL, 1 = error. `run` and `view` with a GPU target require a CUDA build.
+- `run` runs the workload `--runs` times, adding one to the seed for each run unless `--fixed-seed` is given. It stops with an error if any recorded event differs from the planned operation, checks with `stop_at_first_failure` and a wall-clock limit of `--check-seconds` (default 300), and for each failing run saves the history, a witness (`-min.bin`) and its timeline (`-min.html`) in `--out` (default `histories`). Without `--target` it lists the targets of the build: `toy`, `toy-p1` to `toy-p3`, `toy-warp`, and `slabhash`, `cuco-static-map` and `stdgpu-unordered-map` when their build options are on. No queue target exists yet.
+- `check` checks every partition of a saved history, or stops at the first failing one with `--first`. It lists up to 10 failing partitions and prints the minimized witness of the first; `--witness PREFIX` also saves it as `PREFIX.bin` and `PREFIX.html`.
+- `view` writes the timeline of the whole history, or of one key with `--key`. The timeline holds at most 5,000 events, so a full-size history needs `--key` or a witness.
+- `export` writes the JSON read by the Porcupine reference checker (T1).
+
+Exit status: 0 = PASS, 1 = error, 2 = at least one FAIL, 3 = TIMEOUT with no FAIL.
 
 ## 4. Build
 
@@ -283,7 +288,7 @@ Library targets are off by default and enabled one by one (ADR 0007):
 
 | Date | Change |
 | --- | --- |
-| YYYY-MM-DD | Initial design |
+| 2026-12-16 | Initial design |
 | 2026-12-16 | 3.4: target semantics verified against source; warp-cooperative execution model added for SlabHash; hypotheses H1 to H4 recorded |
 | 2026-12-16 | 3.6: header offsets specified; `target` and `gpu` reduced to 28 bytes each so the header totals 128 bytes (found during implementation) |
 | 2026-12-17 | 3.5: erased slots keep their key, so tombstones no longer grow probe sequences; planted variants specified; reserved key `0xFFFFFFFE` replaced by bit 31 |
@@ -296,3 +301,4 @@ Library targets are off by default and enabled one by one (ADR 0007):
 | 2026-12-19 | 3.10: timeline page sets a white background, so it stays readable in dark-mode viewers |
 | 2026-12-19 | 3.4: SlabHash adapter keeps the library context in device memory and uses it by pointer (the device-side copy called a host-only operator, the suspected cause of the malformed SlabHash histories in TEST_REPORT run 4); target `toy-warp` tests the round-based kernel alone |
 | 2026-12-20 | 2: `repro/` added for standalone reproducers of findings |
+| 2026-12-22 | 3.11: the `gpulin` tool replaces the interim `gpulin_run` driver, with `check`, `view` and `export`; exit status 3 added for TIMEOUT without FAIL; 2: Porcupine harness marked as planned |

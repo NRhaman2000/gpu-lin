@@ -1,6 +1,6 @@
 # ADR 0002: Events are recorded into per-thread slots without atomics
 
-Status: Accepted · Date: YYYY-MM-DD
+Status: Accepted · Date: 2026-12-16
 
 ## Context
 

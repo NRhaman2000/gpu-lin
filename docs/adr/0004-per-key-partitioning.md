@@ -1,6 +1,6 @@
 # ADR 0004: Map histories are checked per key
 
-Status: Accepted · Date: YYYY-MM-DD
+Status: Accepted · Date: 2026-12-16
 
 ## Context
 

@@ -17,6 +17,7 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | U7 | Map search (ADR 0005) | 20,000 random single-key histories with heavy overlap, two thirds with one corrupted result; repeated and unique insert values | Same verdict as the general search on every history |
 | U8 | Visualizer | Two-event timeline; title with HTML characters; 5,001 events; unwritable path | Bars, labels and table present and escaped; oversized input and bad path rejected with an error |
 | U9 | Check options | One failing key among 50 with early stop; wall-clock limit of 1 ns | 49 partitions unchecked and FAIL attributed to the right key; TIMEOUT |
+| U10 | Command-line tool (DESIGN 3.11) | `check` on a passing and a failing history with `--witness`; `view` of a whole history and of one key; `export`; missing file, bad and unknown flags, unknown command; `run` in a build without CUDA | Exit status 0, 2 or 1 as specified; the saved witness holds only the 2 events of the failing key; files written; errors reported |
 
 ## System tests (GPU)
 
@@ -55,3 +56,4 @@ Results are recorded in `TEST_REPORT.md`. Every test lists the requirement it ve
 | 2026-12-19 | Smoke step runs `toy-warp` first, so a fault in the round-based kernel is separated from a fault in a library adapter |
 | 2026-12-20 | T12 added: deterministic reproducers for findings F1 and F2 |
 | 2026-12-21 | T12 covers the race reproducer for F3, judged by rate |
+| 2026-12-22 | U10 added for the `gpulin` command-line tool |
